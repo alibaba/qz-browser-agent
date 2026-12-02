@@ -667,11 +667,10 @@ function parseDocxTable(xml: string) {
 }
 
 function extractWordText(xml: string) {
-  return xml
+  return decodeXmlEntities(xml
     .replace(/<w:tab\s*\/>/g, " ")
     .replace(/<w:br\s*\/>/g, "\n")
-    .replace(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g, (_, text) => decodeXmlEntities(text))
-    .replace(/<[^>]+>/g, "")
+    .replace(/<[^>]+>/g, ""))
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n[ \t]+/g, "\n")
     .trim();
