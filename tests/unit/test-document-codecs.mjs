@@ -125,3 +125,13 @@ test("PDF parser releases an aborted load and a later parse still succeeds", { t
   assert.deepEqual(parsed.warnings, []);
   assert.match(parsed.blocks.map(block => block.text).join(" "), /readable after cancellation/);
 });
+
+test("CSV records support CR, LF and CRLF without changing quoted newlines", async () => {
+  for (const separator of ["\n", "\r\n", "\r"]) {
+    const csv = ['Name,Notes', 'Student A,"line 1\rline 2"', 'Student B,ready'].join(separator);
+    const model = await documentCodecs.parse(new TextEncoder().encode(csv), { filename: "roster.csv" });
+    assert.deepEqual(model.sheets[0].rows, [
+      { Name: "Student A", Notes: "line 1\rline 2" }, { Name: "Student B", Notes: "ready" },
+    ]);
+  }
+});
