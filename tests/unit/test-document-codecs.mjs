@@ -125,3 +125,9 @@ test("PDF parser releases an aborted load and a later parse still succeeds", { t
   assert.deepEqual(parsed.warnings, []);
   assert.match(parsed.blocks.map(block => block.text).join(" "), /readable after cancellation/);
 });
+
+test("HTML imports decode escaped lesson text after removing markup", async () => {
+  const html = '<article><p>Array&lt;T&gt; &amp; &quot;quoted&quot; &lt;div&gt; &amp;lt;literal&amp;gt;</p></article>';
+  const model = await documentCodecs.parse(new TextEncoder().encode(html), { filename: "lesson.html" });
+  assert.equal(model.blocks.map(block => block.text).join("\n"), 'Array<T> & "quoted" <div> &lt;literal&gt;');
+});
