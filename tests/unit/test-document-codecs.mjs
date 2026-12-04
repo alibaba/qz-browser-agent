@@ -125,3 +125,25 @@ test("PDF parser releases an aborted load and a later parse still succeeds", { t
   assert.deepEqual(parsed.warnings, []);
   assert.match(parsed.blocks.map(block => block.text).join(" "), /readable after cancellation/);
 });
+
+test("XLSX data under an omitted trailing header retains its column", async () => {
+  const { createZipBytes, openZip } = await import("../../src/shared/zip-bytes.js");
+  const bytes = await documentCodecs.encode({ format: "xlsx", sheets: [{
+    name: "Grades", columns: ["Name", "Grade"], rows: [{ Name: "Student A", Grade: "95" }],
+  }] });
+  const zip = openZip(bytes, { decode: data => new TextDecoder().decode(data) });
+  const files = [];
+  for (const entry of zip.entries) {
+    let data = await zip.read(entry, 1_000_000);
+    if (entry.name === "xl/worksheets/sheet1.xml") {
+      const xml = new TextDecoder().decode(data);
+      const modified = xml.replace(/<c r="B1"[^>]*>[\s\S]*?<\/c>/, "");
+      assert.notEqual(modified, xml);
+      data = new TextEncoder().encode(modified);
+    }
+    files.push({ name: entry.name, data });
+  }
+  const model = await documentCodecs.parse(createZipBytes(files, text => new TextEncoder().encode(text)), { filename: "grades.xlsx" });
+  assert.deepEqual(model.sheets[0].columns, ["Name", "Column 2"]);
+  assert.deepEqual(model.sheets[0].rows, [{ Name: "Student A", "Column 2": "95" }]);
+});
