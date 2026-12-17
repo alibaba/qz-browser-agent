@@ -108,7 +108,11 @@ export default function (qz: UiExtensionAPI) {
     if (event.type === "session_deleted") { artifacts.remove(id); sessions.remove(id); }
     if (event.type === "session_created" && record(event.session).id) sessions.markCreated(record(event.session));
     if (event.type === "session_imported_from_export") sessions.handleImported(event);
-    if (event.type === "sessions_changed" || event.type === "session_created") sessions.scheduleRefresh();
+    if (event.type === "sessions_changed" && event.action !== "delete") {
+      if (event.sessionId) sessions.invalidateState(event.sessionId);
+      sessions.scheduleRefresh();
+    }
+    if (event.type === "session_created") sessions.scheduleRefresh();
     if (event.type === "automations_changed") automations.scheduleRefresh({ delay: 100 });
     if (event.type === "session_resources_changed") artifacts.handleResourcesChanged(id, { renderCurrent: current(id) });
     if (["agent_end", "aborted", "error"].includes(String(event.type))) artifacts.settleTerminal(id, { renderCurrent: current(id) });

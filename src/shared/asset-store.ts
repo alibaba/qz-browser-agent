@@ -69,6 +69,33 @@ export async function getHistoryImage(assetId: string): Promise<string | null> {
   return record ? record.blob.text() : null;
 }
 
+export async function listHistoryImageKeys(): Promise<string[]> {
+  const db = await openAssetDb();
+  const tx = db.transaction(HISTORY_IMAGES_STORE, "readonly");
+  const done = txDone(tx);
+  const [keys] = await Promise.all([
+    requestToPromise<IDBValidKey[]>(tx.objectStore(HISTORY_IMAGES_STORE).getAllKeys()), done,
+  ]);
+  return keys.filter((key): key is string => typeof key === "string");
+}
+
+/** Called only by the repository's exclusive sweep, after marking persisted and in-flight references. */
+export async function deleteHistoryImages(keys: readonly string[]): Promise<string[]> {
+  if (!keys.length) return [];
+  const db = await openAssetDb();
+  const tx = db.transaction(HISTORY_IMAGES_STORE, "readwrite");
+  const done = txDone(tx);
+  const store = tx.objectStore(HISTORY_IMAGES_STORE);
+  const deleted: string[] = [];
+  for (const key of keys) {
+    if (typeof key !== "string") continue;
+    store.delete(key);
+    deleted.push(key);
+  }
+  await done;
+  return deleted;
+}
+
 /** Called only by the repository's exclusive sweep, after marking persisted and in-flight references. */
 export async function sweepHistoryImages(references: ReadonlySet<string>): Promise<string[]> {
   const db = await openAssetDb();

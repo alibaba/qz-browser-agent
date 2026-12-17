@@ -507,6 +507,60 @@ assert.equal(tabs.has(40), true);
 assert.deepEqual(runtimes.get("drive-live").createdTabIds, [40]);
 assert.equal(runtimes.get("drive-live").workingTabId, 40);
 
+tabs.set(45, webTab(45, "https://deleting-drive.example/created"));
+tabs.set(46, webTab(46, "https://deleting-drive.example/kept"));
+tabs.set(47, webTab(47, "https://deleting-drive.example/user"));
+runtimes.set("drive-deleting", {
+  sessionId: "drive-deleting",
+  ownedTabIds: [45, 46, 47],
+  createdTabIds: [45, 46],
+  workingTabId: 45,
+});
+const broadcastsBeforeDelete = broadcasts.length;
+const persistedBeforeDelete = persisted.length;
+runtimes.delete("drive-deleting");
+const settledDeleting = await sessionTabs.settleStoppedDriveTabs("drive-deleting", {
+  deleting: true,
+  keepTabIds: [46],
+  ownedTabIds: [45, 46, 47],
+  createdTabIds: [45, 46],
+  driveHandoffTabIds: [],
+});
+assert.deepEqual(settledDeleting.closed, [45]);
+assert.equal(tabs.has(45), false);
+assert.equal(tabs.has(46), true);
+assert.equal(tabs.has(47), true);
+assert.equal(runtimes.has("drive-deleting"), false, "deleting tab settlement must not recreate runtime state");
+assert.equal(broadcasts.length, broadcastsBeforeDelete);
+assert.equal(persisted.length, persistedBeforeDelete);
+
+tabs.set(48, webTab(48, "https://deleting-ui.example/popup"));
+sessionRecords["drive-ui-delete"] = { id: "drive-ui-delete", parentSessionId: "0", source: "external-drive" };
+runtimes.set("drive-ui-delete", {
+  sessionId: "drive-ui-delete",
+  ownedTabIds: [48],
+  createdTabIds: [],
+  workingTabId: 48,
+});
+const closedDeletingUi = await sessionTabs.closeOwnedTabsAfterTerminal("drive-ui-delete", "delete_session", [48], { deleting: true });
+assert.deepEqual(closedDeletingUi.closed, [48]);
+assert.equal(tabs.has(48), false);
+assert.equal(broadcasts.length, broadcastsBeforeDelete, "deleting closeOwnedTabs must suppress orphan runtime broadcasts");
+
+tabs.set(49, webTab(49, "https://resumed.example/page"));
+runtimes.set("resumed-keep", {
+  sessionId: "resumed-keep",
+  ownedTabIds: [],
+  createdTabIds: [],
+  driveKeepTabs: true,
+  driveKeepTabIds: [46],
+  driveRespectHandoff: false,
+});
+await sessionTabs.updateWorkingTab({ sessionId: "resumed-keep", tab: tabs.get(49), claim: true, createdTab: true });
+assert.equal(runtimes.get("resumed-keep").driveKeepTabs, null);
+assert.equal(runtimes.get("resumed-keep").driveKeepTabIds, null);
+assert.equal(runtimes.get("resumed-keep").driveRespectHandoff, null);
+
 assert.equal(normalizeWorkingTab({ id: 0, url: "https://invalid.example" }), null);
 assert.equal(normalizeWorkingTab({ id: 5, url: "chrome://settings" }), null);
 assert.deepEqual(

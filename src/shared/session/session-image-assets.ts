@@ -52,12 +52,36 @@ export function createSessionImageStorage(save = saveHistoryImage, { maxMemoChar
   });
 }
 
+const HISTORY_IMAGE_REF_LENGTH = HISTORY_IMAGE_PREFIX.length + 64;
+const HISTORY_IMAGE_REF_RE = /^qz-history-image:v1:[a-f0-9]{64}$/;
+
+function isSessionImageReference(value: string): boolean {
+  return value.length === HISTORY_IMAGE_REF_LENGTH
+    && value.startsWith(HISTORY_IMAGE_PREFIX)
+    && HISTORY_IMAGE_REF_RE.test(value);
+}
+
 /** Traverse storage records without decoding images or serializing large inline strings. */
-export function collectSessionImageReferences(value: unknown, references = new Set<string>()): Set<string> {
+export function collectSessionImageReferences(
+  value: unknown,
+  references = new Set<string>(),
+  wanted?: ReadonlySet<string>,
+): Set<string> {
+  if (wanted && references.size >= wanted.size) return references;
   if (typeof value === "string") {
-    if (/^qz-history-image:v1:[a-f0-9]{64}$/.test(value)) references.add(value);
+    if (isSessionImageReference(value) && (!wanted || wanted.has(value))) references.add(value);
+  } else if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      collectSessionImageReferences(value[index], references, wanted);
+      if (wanted && references.size >= wanted.size) return references;
+    }
   } else if (value && typeof value === "object") {
-    for (const item of Object.values(value)) collectSessionImageReferences(item, references);
+    const record = value as Record<string, unknown>;
+    for (const key in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+      collectSessionImageReferences(record[key], references, wanted);
+      if (wanted && references.size >= wanted.size) return references;
+    }
   }
   return references;
 }
@@ -67,7 +91,7 @@ export const persistSessionImages = createSessionImageStorage();
 /** Resolve only at read boundaries. No process-wide cache of decoded payloads. */
 export async function resolveSessionImages<T>(input: T, load = getHistoryImage): Promise<T> {
   const pending = new Map<string, Promise<string | null>>();
-  return mapStrings(input, value => /^qz-history-image:v1:[a-f0-9]{64}$/.test(value), async value => {
+  return mapStrings(input, isSessionImageReference, async value => {
     let loading = pending.get(value);
     if (!loading) {
       loading = load(value).catch(cause => {

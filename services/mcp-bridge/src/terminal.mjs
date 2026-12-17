@@ -449,6 +449,10 @@ export function renderResult(parsed, result, options = {}) {
       out.line(result?.stopped ? "Task stopped" : "Task has no active run", "accent");
       out.field("Task", result?.sessionId || parsed.id);
       if (result?.status) out.field("Status", label(result.status));
+    } else if (action === "delete") {
+      out.line(result?.deleted === false ? "Task was not deleted" : result?.existed === false ? "Task already deleted" : "Task deleted",
+        result?.deleted === false ? "waiting" : "accent");
+      out.field("Task", result?.sessionId || parsed.id);
     }
   } else if (command === "browsers") {
     if (action === "forget") {

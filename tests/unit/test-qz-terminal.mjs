@@ -54,8 +54,8 @@ test("help separates browser scripts from built-in agent commands and keeps thei
   assert.match(renderHelp("send"), /next run/);
   assert.match(renderHelp("script"), /qz script --session ID \[FILE\|-\] \[--args JSON\]/);
   assert.match(renderHelp("script"), /outside the page/);
-  for (const action of ["create", "list", "show", "cancel"]) assert.match(renderHelp("session"), new RegExp(`qz session ${action}`));
-  for (const name of ["", "session", "script", "create", "tasks", "show", "cancel", "submit", "approve", "reject", "watch", "connect", "install", "status", "mcp", "send", "data", "images", "skills", "settings", "automations", "browsers", "cleanup"]) {
+  for (const action of ["create", "list", "show", "cancel", "delete"]) assert.match(renderHelp("session"), new RegExp(`qz session ${action}`));
+  for (const name of ["", "session", "script", "create", "tasks", "show", "cancel", "delete", "submit", "approve", "reject", "watch", "connect", "install", "status", "mcp", "send", "data", "images", "skills", "settings", "automations", "browsers", "cleanup"]) {
     const commandReference = name ? renderHelp(name) : Object.values(COMMANDS).flatMap(command => command.help || []).join("\n");
     assert.doesNotMatch(commandReference, /qz run|qz tasks (create|list|get|stop)|qz exec\b|qz tools\b|Legacy|--prompt|--tab\b|--client-id/);
     if (name) {
@@ -121,7 +121,7 @@ test("waited creation shows actual status; streamed creation suppresses repeated
   assert.doesNotMatch(streamed, /Latest response|Sources checked/);
 });
 
-test("waiting and stopped tasks retain runtime truth", () => {
+test("waiting, stopped, and deleted tasks retain runtime truth", () => {
   const waiting = renderResult(parsed("get"), { ...snapshot, status: "waiting_user", isStreaming: true,
     runtime: { status: "waiting_user", waitTitle: "Location permission", waitMessage: "Choose whether to share your location.", waitForm: { browserPermission: "history" } } });
   assert.match(waiting, /Waiting for you/);
@@ -138,6 +138,14 @@ test("waiting and stopped tasks retain runtime truth", () => {
   assert.match(inactive, /no active run/);
   assert.match(inactive, /Completed/);
   assert.doesNotMatch(inactive, /Task stopped|Cancelled/);
+  const deleted = renderResult({ ...parsed("delete"), id: taskId }, { sessionId: taskId, deleted: true, existed: true });
+  assert.match(deleted, /Task deleted/);
+  assert.ok(deleted.includes(taskId));
+  const alreadyDeleted = renderResult({ ...parsed("delete"), id: taskId }, { sessionId: taskId, deleted: true, existed: false });
+  assert.match(alreadyDeleted, /Task already deleted/);
+  const notDeleted = renderResult({ ...parsed("delete"), id: taskId }, { sessionId: taskId, deleted: false });
+  assert.match(notDeleted, /Task was not deleted/);
+  fits(renderResult({ ...parsed("delete"), id: taskId }, { sessionId: taskId, deleted: true }, { width: 40 }), 40);
 });
 
 test("show renders complete field choices and metadata without terminal controls", () => {

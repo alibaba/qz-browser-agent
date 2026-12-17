@@ -26,6 +26,7 @@ export const QINGZHOU_MCP_METHODS = Object.freeze([
   "get_messages",
   "get_history",
   "stop_session",
+  "delete_session",
   "clear_goal",
   "list_tools",
   "get_tool",
@@ -93,6 +94,8 @@ export function createMcpTransport(api: BackgroundApi, { bridge = {} }: { bridge
       case "get_messages": return call("sessions.messages", params.sessionId, params);
       case "get_history": return call("sessions.history", params.sessionId);
       case "stop_session": return call("sessions.stop", params.sessionId, { source: "mcp_bridge", cascade: params.cascade !== false,
+        keepTabs: params.keepTabs === true, ...(params.keepTabRefs !== undefined ? { keepTabRefs: params.keepTabRefs } : {}) }, signal);
+      case "delete_session": return call("sessions.remove", params.sessionId, { source: "mcp_bridge",
         keepTabs: params.keepTabs === true, ...(params.keepTabRefs !== undefined ? { keepTabRefs: params.keepTabRefs } : {}) }, signal);
       case "clear_goal": return call("sessions.clearGoal", params.sessionId, "mcp_bridge", signal);
       case "list_tools": return call("tools.list", params);

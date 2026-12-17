@@ -100,6 +100,7 @@ CLI and MCP share the same browser connection. The default MCP catalog is the di
 | `qz watch TASK_ID` | Follow a task until its work and queued messages finish |
 | `qz submit` / `approve` / `reject` | Answer a question or permission request |
 | `qz cancel TASK_ID` | Stop a task |
+| `qz delete TASK_ID` | Delete a task and its history |
 | `qz data` | List, export, or delete data tables |
 | `qz images` | List, export, or delete image collections |
 | `qz skills` | Find, read, or export Skills |

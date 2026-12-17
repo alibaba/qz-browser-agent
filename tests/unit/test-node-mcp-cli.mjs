@@ -48,27 +48,28 @@ test("status is read-only and MCP URI ensures only the local service", async () 
 test("CLI maps task commands to current MCP methods", async () => {
   const calls = [];
   const dependencies = { findDaemon: async () => running,
-    callTool: async (...values) => { calls.push(values); return values[1] === "qingzhou_call" ? { pong: true } : { sessionId: "task-1" }; } };
+    callTool: async (...values) => { calls.push(values); return values[1] === "qingzhou_call" ? { pong: true } : { sessionId: "task-1", deleted: true }; } };
   for (const [args, method, parameters] of [
     [["tasks"], "qingzhou_list_sessions", {}],
     [["session", "create", "--title", "Inspect example page"], "qingzhou_create_drive_session", { title: "Inspect example page" }],
     [["create", "Read this page", "--title", "A"], "qingzhou_create_session", { title: "A", firstMessage: "Read this page" }],
     [["show", "task-1"], "qingzhou_get_session_snapshot", { sessionId: "task-1" }],
     [["cancel", "task-1"], "qingzhou_stop_session", { sessionId: "task-1" }],
+    [["delete", "task-1", "--keep", "result"], "qingzhou_delete_session", { sessionId: "task-1", keepTabRefs: ["result"] }],
   ]) {
     await runCli([...args, "--client", "browser-1"], dependencies);
     assert.equal(calls.at(-1)[1], method);
     for (const [key, value] of Object.entries(parameters)) assert.deepEqual(calls.at(-1)[2][key], value);
     assert.equal(calls.at(-1)[2].clientId, "browser-1");
   }
-  assert.equal(calls.filter(call => call[1] !== "qingzhou_call").length, 5);
-  assert.equal(calls.filter(call => call[1] === "qingzhou_call").length, 5, "each browser command verifies its selected connection before dispatch");
+  assert.equal(calls.filter(call => call[1] !== "qingzhou_call").length, 6);
+  assert.equal(calls.filter(call => call[1] === "qingzhou_call").length, 6, "each browser command verifies its selected connection before dispatch");
 });
 
 test("invalid arguments cannot open a connection or execute a tool", async () => {
   const dependencies = { findDaemon: () => assert.fail("must validate first") };
   for (const args of [["session", "create"], ["session", "create", "--title", "  "], ["call", "navigate"], ["call", "navigate", "--session", "one", "[]"],
-    ["call", "navigate", "--session", "one", "bad"], ["cancel"], ["status", "extra"], ["tools", "--timeout", "NaN"]]) {
+    ["call", "navigate", "--session", "one", "bad"], ["cancel"], ["delete"], ["session", "delete"], ["status", "extra"], ["tools", "--timeout", "NaN"]]) {
     await assert.rejects(runCli(args, dependencies), error => error.code === "INVALID_ARGUMENTS");
   }
   let output = "";
@@ -84,19 +85,22 @@ test("invalid arguments cannot open a connection or execute a tool", async () =>
   assert.equal(Object.hasOwn(error, "guide"), false);
 });
 
-test("session cancellation sends the keep set in the single stop request", async () => {
+test("session cancellation and deletion send the keep set in the single request", async () => {
   const calls = [];
   const dependencies = {
     findDaemon: async () => running,
     callTool: async (_endpoint, name, args) => {
       calls.push({ name, args });
-      return name === "qingzhou_call" ? { pong: true } : { sessionId: "drive", status: "aborted" };
+      if (name === "qingzhou_call") return { pong: true };
+      return name === "qingzhou_delete_session" ? { sessionId: "drive", deleted: true } : { sessionId: "drive", status: "aborted" };
     },
   };
   await runCli(["session", "cancel", "drive", "--keep", "result", "--keep", "42", "--client", "browser-1"], dependencies);
-  assert.deepEqual(calls.filter(call => call.name !== "qingzhou_call"), [{
-    name: "qingzhou_stop_session", args: { sessionId: "drive", keepTabRefs: ["result", "42"], clientId: "browser-1", timeoutSeconds: 180 },
-  }]);
+  await runCli(["session", "delete", "drive", "--keep", "result", "--keep", "42", "--client", "browser-1"], dependencies);
+  assert.deepEqual(calls.filter(call => call.name !== "qingzhou_call"), [
+    { name: "qingzhou_stop_session", args: { sessionId: "drive", keepTabRefs: ["result", "42"], clientId: "browser-1", timeoutSeconds: 180 } },
+    { name: "qingzhou_delete_session", args: { sessionId: "drive", keepTabRefs: ["result", "42"], clientId: "browser-1", timeoutSeconds: 180 } },
+  ]);
 });
 
 test("connect uri starts once and only returns the binding URL", async () => {
@@ -859,8 +863,9 @@ test("npm package includes the runtime catalog and excludes development runtimes
   const directory = fileURLToPath(new URL("../../services/mcp-bridge", import.meta.url));
   const npmEntry = process.env.npm_execpath || (process.platform === "win32"
     ? join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js") : null);
-  const [packed] = JSON.parse(execFileSync(npmEntry ? process.execPath : "npm",
+  const rawPack = JSON.parse(execFileSync(npmEntry ? process.execPath : "npm",
     [...(npmEntry ? [npmEntry] : []), "pack", directory, "--dry-run", "--ignore-scripts", "--json"], { encoding: "utf8" }));
+  const packed = Array.isArray(rawPack) ? rawPack[0] : Object.values(rawPack)[0];
   const files = packed.files.map(file => file.path);
   for (const path of ["src/cli.mjs", "src/daemon.mjs", "src/server.mjs", "src/catalog.json", "LICENSE"]) assert.ok(files.includes(path), path);
   assert.ok(files.every(path => !/\.py$|node_modules|\.env|uv\.lock/.test(path)));

@@ -393,6 +393,11 @@ export function createSessionTabs({
     };
     if (ownership.claim) patch.ownedTabIds = addOwnedTabId(runtime, workingTab.id);
     if (createdTab) patch.createdTabIds = normalizeSessionTabIds([...(Array.isArray(runtime.createdTabIds) ? runtime.createdTabIds : []), workingTab.id]);
+    if (ownership.claim || createdTab) {
+      patch.driveKeepTabs = null;
+      patch.driveKeepTabIds = null;
+      patch.driveRespectHandoff = null;
+    }
     return setRuntime(id, patch);
   }
 
@@ -818,7 +823,9 @@ export function createSessionTabs({
   async function discardPendingTabs(sessionId: unknown) {
     const id = normalizeSessionId(sessionId);
     for (const [token, pending] of pendingAliases) if (pending.sessionId === id) pendingAliases.delete(token);
-    for (const pending of pendingTabs.values()) if (pending.sessionId === id) await discardCreatedTab(pending.token);
+    await Promise.all([...pendingTabs.values()]
+      .filter(pending => pending.sessionId === id)
+      .map(pending => discardCreatedTab(pending.token)));
   }
 
   async function discardPendingTabsForRun(sessionId: string, runIds: readonly string[]) {
@@ -827,18 +834,23 @@ export function createSessionTabs({
     for (const [token, pending] of pendingAliases) {
       if (pending.sessionId === sessionId && wanted.has(String(pending.runId || ""))) pendingAliases.delete(token);
     }
-    for (const pending of [...pendingTabs.values()]) {
-      if (pending.sessionId === sessionId && wanted.has(String(pending.runId || ""))) await discardCreatedTab(pending.token);
-    }
+    await Promise.all([...pendingTabs.values()]
+      .filter(pending => pending.sessionId === sessionId && wanted.has(String(pending.runId || "")))
+      .map(pending => discardCreatedTab(pending.token)));
   }
 
   /** Close or hand back only the tabs captured when this stop began. */
   async function settleStoppedDriveTabs(sessionId: unknown, options: {
     keepTabs?: boolean;
     keepTabIds?: readonly number[];
+    respectHandoff?: boolean;
+    discardAllPending?: boolean;
+    recordRetention?: boolean;
+    deleting?: boolean;
     source?: string;
     ownedTabIds?: unknown;
     createdTabIds?: unknown;
+    popupTabIds?: unknown;
     driveHandoffTabIds?: unknown;
     runIds?: readonly string[];
     blocked?: () => boolean;
@@ -847,21 +859,38 @@ export function createSessionTabs({
     if (!id) return { closed: [] as number[], released: false };
     if (options.blocked?.()) return { closed: [] as number[], released: false };
     const snapshotOwned = new Set(normalizeSessionTabIds(options.ownedTabIds));
-    const snapshotCreated = new Set(normalizeSessionTabIds(options.createdTabIds));
+    const snapshotCreated = new Set(normalizeSessionTabIds([
+      ...(Array.isArray(options.createdTabIds) ? options.createdTabIds : []),
+      ...(Array.isArray(options.popupTabIds) ? options.popupTabIds : []),
+    ]));
     const snapshotHandoff = new Set(normalizeSessionTabIds(options.driveHandoffTabIds));
     const keep = new Set(options.keepTabIds || []);
     const released = new Set([...snapshotOwned, ...snapshotCreated, ...snapshotHandoff]);
     const closed: number[] = [];
     if (!options.keepTabs) {
-      await discardPendingTabsForRun(id, options.runIds || []);
+      if (options.discardAllPending) await discardPendingTabs(id);
+      else await discardPendingTabsForRun(id, options.runIds || []);
       if (options.blocked?.()) return { closed, released: false };
-      for (const tabId of snapshotCreated) {
-        if (snapshotHandoff.has(tabId) || keep.has(tabId)) continue;
+      const respectHandoff = options.respectHandoff !== false;
+      const toClose = [...snapshotCreated].filter(tabId => !(respectHandoff && snapshotHandoff.has(tabId)) && !keep.has(tabId));
+      const removed = await Promise.all(toClose.map(async (tabId) => {
         try {
           await tabsApi.remove(tabId);
-          closed.push(tabId);
-        } catch { /* The tab is already gone. */ }
-      }
+          return tabId;
+        } catch {
+          /* The tab is already gone. */
+          return null;
+        }
+      }));
+      for (const tabId of removed) if (tabId !== null) closed.push(tabId);
+    } else if (options.deleting) {
+      for (const [token, pending] of pendingAliases) if (pending.sessionId === id) pendingAliases.delete(token);
+    }
+    if (options.deleting) {
+      return { closed, released: released.size > 0 };
+    }
+    if (!released.size && !options.recordRetention && (options.discardAllPending || !supervisor.getRuntime(id))) {
+      return { closed, released: false };
     }
     const runtime = supervisor.getRuntime(id) || {};
     const owned = getOwnedTabIds(runtime).filter(tabId => !released.has(tabId));
@@ -880,6 +909,13 @@ export function createSessionTabs({
             workingTabUpdatedAt: timestamp(),
           }
         : {}),
+      ...(options.recordRetention
+        ? {
+            driveKeepTabs: options.keepTabs === true,
+            driveKeepTabIds: [...keep],
+            driveRespectHandoff: options.respectHandoff !== false,
+          }
+        : {}),
       ownedTabIds: owned,
       sessionTabIds: owned,
       createdTabIds: created,
@@ -892,21 +928,37 @@ export function createSessionTabs({
     });
     broadcast({ type: "sessions_changed", action: "session_tabs", sessionId: id });
     scheduleGroupSync(id);
-    return { closed, released: true };
+    return { closed, released: released.size > 0 };
   }
 
-  async function closeOwnedTabsAfterTerminal(sessionId: unknown, source = "terminal", popupTabIds: readonly number[] = []) {
+  async function closeOwnedTabsAfterTerminal(
+    sessionId: unknown,
+    source = "terminal",
+    popupTabIds: readonly number[] = [],
+    { deleting = false }: { deleting?: boolean } = {},
+  ) {
     await discardPendingTabs(sessionId);
     if (!(await shouldAutoCloseOwnedTabs(sessionId))) {
       const id = normalizeSessionId(sessionId), closed: number[] = [];
-      if (source === "stop_session") for (const tabId of normalizeSessionTabIds(popupTabIds)) {
-        if (!owns(id, tabId)) continue;
-        try { await tabsApi.remove(tabId); closed.push(tabId); } catch { /* Already closed. */ }
-        await handleTabRemoved(tabId);
+      if (source === "stop_session") {
+        const ownedPopups = normalizeSessionTabIds(popupTabIds).filter(tabId => owns(id, tabId));
+        if (ownedPopups.length) {
+          const removed = await Promise.all(ownedPopups.map(async (tabId) => {
+            try {
+              await tabsApi.remove(tabId);
+              return tabId;
+            } catch {
+              /* Already closed. */
+              return null;
+            }
+          }));
+          for (const tabId of removed) if (tabId !== null) closed.push(tabId);
+          if (!deleting) await handleTabsRemoved(ownedPopups);
+        }
       }
       return { closed, skipped: closed.length === 0 };
     }
-    return closeOwnedTabs(sessionId, { source });
+    return closeOwnedTabs(sessionId, { source, deleting, popupTabIds });
   }
 
   async function shouldAutoCloseOwnedTabs(sessionId: unknown) {
@@ -919,26 +971,38 @@ export function createSessionTabs({
     return String(session.parentSessionId || rootSessionId) !== String(rootSessionId);
   }
 
-  async function closeOwnedTabs(sessionId: unknown, { source = "" } = {}) {
+  async function closeOwnedTabs(
+    sessionId: unknown,
+    { source = "", deleting = false, popupTabIds = [] }: { source?: string; deleting?: boolean; popupTabIds?: readonly number[] } = {},
+  ) {
     await discardPendingTabs(sessionId);
     const id = normalizeSessionId(sessionId);
     const runtime = supervisor.getRuntime(id) || {};
     const ownedTabIds = getOwnedTabIds(runtime);
-    const createdTabIds = normalizeSessionTabIds(runtime.createdTabIds);
+    const createdTabIds = normalizeSessionTabIds([
+      ...(Array.isArray(runtime.createdTabIds) ? runtime.createdTabIds : []),
+      ...(Array.isArray(runtime.popupTabIds) ? runtime.popupTabIds : []),
+      ...normalizeSessionTabIds(popupTabIds).filter(tabId => owns(id, tabId)),
+    ]);
     if (!ownedTabIds.length && !createdTabIds.length) {
-      scheduleGroupSync(id);
+      if (!deleting) scheduleGroupSync(id);
       return { closed: [], skipped: false };
     }
     const sessions = await getSessions();
     const external = sessions[id]?.source === "external-drive";
     const handoff = new Set(normalizeSessionTabIds(runtime.driveHandoffTabIds));
     const closable = (external ? createdTabIds : ownedTabIds).filter(tabId => !handoff.has(tabId));
-    const closed = [];
-    for (const tabId of closable) {
+    const removed = await Promise.all(closable.map(async (tabId) => {
       try {
         await tabsApi.remove(tabId);
-        closed.push(tabId);
-      } catch (_error) {}
+        return tabId;
+      } catch (_error) {
+        return null;
+      }
+    }));
+    const closed = removed.filter((tabId): tabId is number => tabId !== null);
+    if (deleting) {
+      return { closed, skipped: false };
     }
 
     const workingTabWasOwned = ownedTabIds.includes(Number(runtime.workingTabId));
@@ -1060,15 +1124,17 @@ export function createSessionTabs({
     }
   }
 
-  async function handleTabRemoved(tabId: unknown) {
-    let changed = false;
+  async function handleTabsRemoved(tabIds: Iterable<unknown>) {
+    const removedIds = new Set(normalizeSessionTabIds([...tabIds]));
+    if (!removedIds.size) return false;
+    const changedSessionIds: string[] = [];
     const groupSyncSessionIds = new Set<string>();
     for (const [sessionId, runtime] of supervisor.runtimeEntries()) {
       const ownedTabIds = getOwnedTabIds(runtime);
-      const nextTabIds = removeOwnedTabId(runtime, tabId);
+      const nextTabIds = ownedTabIds.filter(id => !removedIds.has(id));
       const removedOwnedTab = !sameTabIdSet(ownedTabIds, nextTabIds);
-      const removedWorkingTab = Number(runtime?.workingTabId) === Number(tabId);
-      const nextCreated = normalizeSessionTabIds(runtime.createdTabIds).filter(id => id !== Number(tabId));
+      const removedWorkingTab = removedIds.has(Number(runtime?.workingTabId));
+      const nextCreated = normalizeSessionTabIds(runtime.createdTabIds).filter(id => !removedIds.has(id));
       const removedCreated = !sameTabIdSet(runtime.createdTabIds, nextCreated);
       if (!removedWorkingTab && !removedOwnedTab && !removedCreated) continue;
       supervisor.setRuntime(sessionId, {
@@ -1085,24 +1151,30 @@ export function createSessionTabs({
           : {}),
         ownedTabIds: nextTabIds,
         createdTabIds: nextCreated,
-        popupTabIds: normalizeSessionTabIds(runtime.popupTabIds).filter(id => id !== Number(tabId)),
-        driveHandoffTabIds: normalizeSessionTabIds(runtime.driveHandoffTabIds).filter(id => id !== Number(tabId)),
+        popupTabIds: normalizeSessionTabIds(runtime.popupTabIds).filter(id => !removedIds.has(id)),
+        driveHandoffTabIds: normalizeSessionTabIds(runtime.driveHandoffTabIds).filter(id => !removedIds.has(id)),
         tabAliases: normalizeTabAliases(runtime.tabAliases, nextTabIds),
         sessionTabIds: nextTabIds,
         ownedTabSchemaVersion: OWNED_TAB_SCHEMA_VERSION,
         updatedAt: timestamp(),
       });
       if (removedOwnedTab) groupSyncSessionIds.add(sessionId);
-      changed = true;
+      changedSessionIds.push(sessionId);
       broadcast({
         type: "sessions_changed",
         action: removedWorkingTab ? "working_tab" : "session_tabs",
         sessionId,
       });
     }
-    if (changed) await persistRuntime();
+    if (changedSessionIds.length) {
+      await Promise.all(changedSessionIds.map(sessionId => persistRuntime(sessionId)));
+    }
     for (const sessionId of groupSyncSessionIds) scheduleGroupSync(sessionId);
-    return changed;
+    return changedSessionIds.length > 0;
+  }
+
+  async function handleTabRemoved(tabId: unknown) {
+    return handleTabsRemoved([tabId]);
   }
 
   function scheduleGroupSync(sessionId: string) {
@@ -1145,7 +1217,7 @@ export function createSessionTabs({
         buckets.set(key, bucket);
       }
     }
-    for (const tabId of missingTabIds) await handleTabRemoved(tabId);
+    if (missingTabIds.size) await handleTabsRemoved(missingTabIds);
 
     const store = await getGroupStore();
     const nextStore: GroupStore = {};
@@ -1235,14 +1307,16 @@ export function createSessionTabs({
       ...fallbackTabIds,
     ]);
     if (tabIds.length === 0) return;
-    const valid = [];
-    for (const tabId of tabIds) {
+    const checked = await Promise.all(tabIds.map(async (tabId) => {
       try {
         const tab = await tabsApi.get(tabId);
-        if (hasGroupId && Number(tab?.groupId) !== groupId) continue;
-        valid.push(tabId);
-      } catch (_error) {}
-    }
+        if (hasGroupId && Number(tab?.groupId) !== groupId) return null;
+        return tabId;
+      } catch (_error) {
+        return null;
+      }
+    }));
+    const valid = checked.filter((tabId): tabId is number => tabId !== null);
     if (valid.length) {
       try {
         await tabsApi.ungroup([valid[0], ...valid.slice(1)]);
@@ -1256,13 +1330,15 @@ export function createSessionTabs({
     for (const item of Object.values(object(stored))) {
       for (const tabId of normalizeSessionTabIds(object(item).tabIds)) staleTabs.push(tabId);
     }
-    const valid = [];
-    for (const tabId of staleTabs) {
+    const checked = await Promise.all(staleTabs.map(async (tabId) => {
       try {
         await tabsApi.get(tabId);
-        valid.push(tabId);
-      } catch (_error) {}
-    }
+        return tabId;
+      } catch (_error) {
+        return null;
+      }
+    }));
+    const valid = checked.filter((tabId): tabId is number => tabId !== null);
     if (valid.length) {
       try {
         await tabsApi.ungroup([valid[0], ...valid.slice(1)]);

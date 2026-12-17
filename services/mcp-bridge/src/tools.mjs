@@ -66,7 +66,7 @@ export async function executeMcpTool(state, name, input = {}, { signal, onTaskUp
   const operationSignal = signal ? AbortSignal.any([connectionSignal, signal]) : connectionSignal;
   operationSignal.throwIfAborted();
   const result = await executeBrowserTool(state, name, args, { signal: operationSignal, connectionSignal, onTaskUpdate, clientName });
-  return args.clientId && (observableTools.has(name) || taskInputResults.has(name) || ["qingzhou_list_sessions", "qingzhou_get_user_input", "qingzhou_stop_session", "qingzhou_abort_session"].includes(name)) && result && typeof result === "object" && !Array.isArray(result)
+  return args.clientId && (observableTools.has(name) || taskInputResults.has(name) || ["qingzhou_list_sessions", "qingzhou_get_user_input", "qingzhou_stop_session", "qingzhou_delete_session"].includes(name)) && result && typeof result === "object" && !Array.isArray(result)
     ? { ...result, clientId: args.clientId } : result;
 }
 
@@ -152,7 +152,7 @@ async function executeBrowserTool(state, name, args, { signal, connectionSignal,
       throw error;
     }
   }
-  const method = name === "qingzhou_abort_session" ? "stop_session" : name.slice("qingzhou_".length);
+  const method = name.slice("qingzhou_".length);
   let result = await state.callExtension(method, params, options);
   if (resourceResults.has(name) && result && typeof result.code === "string" && typeof result.error === "string") {
     throw new BridgeError(result.code, result.error, {
@@ -254,7 +254,7 @@ export function resultToContent(result, { toolResult = false } = {}) {
   ];
 }
 
-const DRIVE_TOOL_NAMES = ["qingzhou_guide", "qingzhou_create_drive_session", "qingzhou_list_drive_sessions", "qingzhou_get_drive_session", "qingzhou_stop_session", "qingzhou_execute_tool", "qingzhou_list_tools", "qingzhou_get_tool", "qingzhou_bridge_status"];
+const DRIVE_TOOL_NAMES = ["qingzhou_guide", "qingzhou_create_drive_session", "qingzhou_list_drive_sessions", "qingzhou_get_drive_session", "qingzhou_stop_session", "qingzhou_delete_session", "qingzhou_execute_tool", "qingzhou_list_tools", "qingzhou_get_tool", "qingzhou_bridge_status"];
 const GUIDE_TOOL = {
   name: "qingzhou_guide",
   description: "Return the qz CLI direct-drive guide as an optional reference.",

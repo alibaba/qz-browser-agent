@@ -155,9 +155,9 @@ export function parseCommand(argv) {
     options.prompt = words.join(" ");
     if (!options.prompt.trim()) invalid('Provide a prompt, for example: qz create "Summarize the current page."');
     command = "tasks"; action = "create";
-  } else if (command === "show" || command === "cancel") {
+  } else if (command === "show" || command === "cancel" || command === "delete") {
     if (words.length !== 1 || !words[0].trim()) invalid(`Use qz ${command} TASK_ID.`);
-    action = command === "show" ? "get" : "stop";
+    action = command === "show" ? "get" : command === "cancel" ? "stop" : "delete";
     command = "tasks"; id = words[0];
   } else if (["approve", "reject", "watch", "submit"].includes(command)) {
     const count = command === "submit" ? 2 : 1;
@@ -176,14 +176,14 @@ export function parseCommand(argv) {
     action = words[0] || "";
     const count = ["create", "list"].includes(action) ? 1 : 2;
     if (!Object.hasOwn(COMMANDS.session.actions, action) || words.length !== count || words.some(word => !word.trim())) {
-      invalid("Use qz session create --title TITLE, qz session list, qz session show ID, or qz session cancel ID.");
+      invalid("Use qz session create --title TITLE, qz session list, qz session show ID, qz session cancel ID, or qz session delete ID.");
     }
     if (action === "create" && !String(options.title || "").trim()) invalid("qz session create requires --title TITLE. Choose a readable task title.");
     id = words[1];
   } else if (command === "skill") {
     if (words.length) invalid("Use qz skill.");
   } else if (command === "tasks") {
-    if (words.length) invalid("Use qz tasks to list tasks, qz create PROMPT, qz show ID, or qz cancel ID.");
+    if (words.length) invalid("Use qz tasks to list tasks, qz create PROMPT, qz show ID, qz cancel ID, or qz delete ID.");
     action = "list";
   } else if (words.length) {
     invalid(`Use qz ${command} without additional arguments.`);

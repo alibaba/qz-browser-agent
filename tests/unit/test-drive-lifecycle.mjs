@@ -101,3 +101,43 @@ test('idle deadline cannot be bypassed by admission before its timer runs', () =
   assert.throws(() => drive.begin('expired'), { code: 'DRIVE_SESSION_ENDED' });
   assert.deepEqual(stops, ['expired']);
 });
+
+test('recovery settles leftover popupTabIds and honors stored driveRespectHandoff: false', async () => {
+  const f = fixture();
+  f.metadata['popup-stopped'] = { source: 'external-drive' };
+  f.stored['popup-stopped'] = { status: 'aborted', popupTabIds: [77], driveRespectHandoff: false };
+  await f.runtime.restoreDriveSessions();
+  const stopCall = f.stops.find(item => item.id === 'popup-stopped');
+  assert.ok(stopCall, 'stopped session with leftover popupTabIds must be settled on recovery');
+  assert.equal(stopCall.meta.respectHandoff, false);
+});
+
+test('MCP delete_session removes drive and task sessions and forwards keep options', async () => {
+  const { createMcpTransport } = await import('../../src/background/transports/mcp.js');
+  const removed = [];
+  const f = fixture();
+  f.options.sessions.remove = async (id, meta, signal) => {
+    removed.push({ id, meta, aborted: Boolean(signal?.aborted) });
+    f.runtime.drive.forget(id);
+    delete f.metadata[id];
+    delete f.stored[id];
+    return { sessionId: id, deleted: true };
+  };
+  const runtime = createMcpRuntime(f.options);
+  const { sessionId } = await runtime.createDriveSession({ title: 'Delete me' });
+  const transport = createMcpTransport({
+    system: { ready: async () => ({ ready: true }), ping: async () => ({ pong: true }) },
+    sessions: { remove: f.options.sessions.remove },
+  }, { bridge: { describe: () => runtime.describe() } });
+  assert.ok(runtime.describe().methods.includes('delete_session'));
+  const response = await transport.dispatch({
+    method: 'delete_session',
+    params: { sessionId, keepTabs: false, keepTabRefs: ['result'] },
+  });
+  assert.deepEqual(response, { sessionId, deleted: true });
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].id, sessionId);
+  assert.equal(removed[0].meta.source, 'mcp_bridge');
+  assert.deepEqual(removed[0].meta.keepTabRefs, ['result']);
+  await assert.rejects(runtime.executeTool({ sessionId, name: 'list_tabs' }), { code: 'DRIVE_SESSION_NOT_FOUND' });
+});

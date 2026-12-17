@@ -54,7 +54,7 @@ test("drive MCP lists the guide and the drive tools; qz-cli keeps the full catal
   assert.equal(mcpCatalogProfile({ clientName: "bridge-test" }), "drive");
   assert.equal(mcpCatalogProfile({ profile: "full", clientName: "bridge-test" }), "full");
   const names = driveToolCatalog().map(tool => tool.name);
-  assert.deepEqual(names, ["qingzhou_guide", "qingzhou_create_drive_session", "qingzhou_list_drive_sessions", "qingzhou_get_drive_session", "qingzhou_stop_session", "qingzhou_execute_tool", "qingzhou_list_tools", "qingzhou_get_tool", "qingzhou_bridge_status"]);
+  assert.deepEqual(names, ["qingzhou_guide", "qingzhou_create_drive_session", "qingzhou_list_drive_sessions", "qingzhou_get_drive_session", "qingzhou_stop_session", "qingzhou_delete_session", "qingzhou_execute_tool", "qingzhou_list_tools", "qingzhou_get_tool", "qingzhou_bridge_status"]);
   assert.match(driveToolCatalog()[0].description, /qz CLI.*optional reference/);
   const execute = driveToolCatalog().find(tool => tool.name === "qingzhou_execute_tool");
   assert.doesNotMatch(execute.description, /先读说明书/);
@@ -411,8 +411,10 @@ test("Skill wrappers dispatch current methods with default arguments and do not 
   await executeMcpTool(state, "qingzhou_send_message", { text: "hello" });
   assert.deepEqual(calls[0].params, { text: "hello", steer: false, sessionId: "default", wait: false, waitForStart: true, waitForStartMs: 2000, timeoutSeconds: null });
   calls.length = 0;
-  await executeMcpTool(state, "qingzhou_abort_session", { sessionId: "session" });
-  assert.equal(calls[0].method, "stop_session");
+  await executeMcpTool(state, "qingzhou_delete_session", { sessionId: "session", keepTabRefs: ["result", 42] });
+  assert.equal(calls[0].method, "delete_session");
+  assert.deepEqual(calls[0].params, { sessionId: "session", keepTabRefs: ["result", 42], timeoutSeconds: null });
+  await assert.rejects(executeMcpTool(state, "qingzhou_abort_session", { sessionId: "session" }), /Unknown tool: qingzhou_abort_session/);
 });
 
 test("message steering preserves the selected task and rejects malformed flags before dispatch", async () => {

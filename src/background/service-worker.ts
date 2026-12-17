@@ -378,8 +378,12 @@ const agentLlm = productRuntime.llm;
 dataConsent.whenAccepted.then(() => productRuntime.start()).catch(err => console.debug("[轻舟] product runtime start failed:", err instanceof Error ? err.message : err));
 const collectRunScriptToolArtifacts = createRunScriptArtifactCollector({ getToolIdentity });
 const releaseAgentRunResources = async ({ sessionId, runId, eventType }: { sessionId: string; runId: string; eventType?: string }) => {
-  try { return await releaseRunCdp(sessionId, runId); }
-  finally { if (eventType === "delete_session") await releaseSessionCdp(sessionId); }
+  if (eventType === "delete_session") {
+    try { await releaseSessionCdp(sessionId); }
+    finally { await releaseRunCdp(sessionId, runId); }
+    return;
+  }
+  return await releaseRunCdp(sessionId, runId);
 };
 const lifecycle = createLifecycleObservers([...productRuntime.observers, ...observerCapabilities.flat()], {
   onDiagnostic: diagnostic => console.debug("[轻舟] lifecycle observer:", diagnostic),
