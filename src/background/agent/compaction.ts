@@ -19,10 +19,10 @@ interface Fingerprint {first: number; second: number; length: number}
 interface PlanFields {
   reason?: string; threshold: number; inputTokens: number; boundary?: number; minIndex?: number; cutIndex?: number;
   keepBudget?: number; retainedTokens?: number; sourceMessages?: ModelMessage[]; retainedMessages?: ModelMessage[];
-  sourceMessageCount?: number; retainedMessageCount?: number;
+  sourceMessageCount?: number; retainedMessageCount?: number; overheadTokens?: number;
 }
 export type CompactionPlan = PlanFields & ({shouldCompact: false} | {shouldCompact: true; cutIndex: number; sourceMessages: ModelMessage[]; retainedMessages: ModelMessage[]; sourceMessageCount: number; retainedMessageCount: number});
-interface PlanInput {messages?: ModelMessage[]; messageTokens?: number[]; inputTokens?: number; contextWindow?: number; reserveTokens?: number; maxKeepTokens?: number; force?: boolean; retainLatestRound?: boolean}
+interface PlanInput {messages?: ModelMessage[]; messageTokens?: number[]; inputTokens?: number; contextWindow?: number; reserveTokens?: number; maxKeepTokens?: number; force?: boolean; retainLatestRound?: boolean; overheadTokens?: number}
 interface Cut {cutIndex: number; retainedTokens: number; reason: string}
 
 export const COMPACT_MESSAGE_KIND = "compaction";
@@ -30,6 +30,8 @@ export const COMPACT_MESSAGE_ORIGIN = "compaction";
 export const DEFAULT_CONTEXT_RESERVE_TOKENS = 16000;
 export const DEFAULT_KEEP_RECENT_TOKENS = 40000;
 export const MIN_KEEP_RECENT_TOKENS = 4000;
+/** Tokens reserved for the checkpoint summary that replaces a compacted segment. */
+export const COMPACT_SUMMARY_ALLOWANCE_TOKENS = 4000;
 export const COMPACT_TARGET_RATIO = 0.55;
 export const ROOT_CONTEXT_BOUNDARY_ID = "root";
 
@@ -179,11 +181,13 @@ export function buildCompactionPlan({
   maxKeepTokens = DEFAULT_KEEP_RECENT_TOKENS,
   force = false,
   retainLatestRound = false,
+  overheadTokens = 0,
 }: PlanInput = {}): CompactionPlan {
   const threshold = compactThreshold(contextWindow, reserveTokens);
   const estimatedInputTokens = Math.max(0, Number(inputTokens) || 0);
+  const fixedOverheadTokens = Math.max(0, Number(overheadTokens) || 0);
   if (!force && estimatedInputTokens < threshold) {
-    return { shouldCompact: false, reason: "below_threshold", threshold, inputTokens: estimatedInputTokens };
+    return { shouldCompact: false, reason: "below_threshold", threshold, inputTokens: estimatedInputTokens, overheadTokens: fixedOverheadTokens };
   }
 
   const boundary = latestCompactIndex(messages);
@@ -196,6 +200,7 @@ export function buildCompactionPlan({
     keepBudget,
     threshold,
     retainLatestRound,
+    overheadTokens: fixedOverheadTokens,
   });
 
   if (!cut) {
@@ -209,6 +214,7 @@ export function buildCompactionPlan({
       cutIndex: messages.length,
       keepBudget,
       retainedTokens: sumTokens(messageTokens, minIndex, messages.length),
+      overheadTokens: fixedOverheadTokens,
     };
   }
 
@@ -232,6 +238,7 @@ export function buildCompactionPlan({
     retainedMessages,
     sourceMessageCount: sourceMessages.length,
     retainedMessageCount: retainedMessages.length,
+    overheadTokens: fixedOverheadTokens,
   };
 }
 
@@ -250,8 +257,10 @@ function chooseCompactionCut({
   keepBudget = DEFAULT_KEEP_RECENT_TOKENS,
   threshold = 0,
   retainLatestRound = false,
-}: {messages?: ModelMessage[]; messageTokens?: number[]; minIndex?: number; keepBudget?: number; threshold?: number; retainLatestRound?: boolean} = {}): Cut | null {
+  overheadTokens = 0,
+}: {messages?: ModelMessage[]; messageTokens?: number[]; minIndex?: number; keepBudget?: number; threshold?: number; retainLatestRound?: boolean; overheadTokens?: number} = {}): Cut | null {
   const start = Math.max(1, Number(minIndex) || 1);
+  const fixedOverheadTokens = Math.max(0, Number(overheadTokens) || 0);
   let hasSource = false;
   let sourceHasTool = false;
   let sourceTokens = 0;
@@ -277,13 +286,15 @@ function chooseCompactionCut({
 
     const retainedTokens = sumTokens(messageTokens, i, messages.length);
     const candidate = { cutIndex: i, retainedTokens, reason };
-    const fitsWindow = retainedTokens + Math.min(sourceTokens, 1200) < threshold;
+    // The post-compaction request also carries fixed overhead (system prompt, tool schemas,
+    // dynamic context) and the new checkpoint summary; only the remainder is left for retained messages.
+    const fitsWindow = retainedTokens + Math.min(sourceTokens, COMPACT_SUMMARY_ALLOWANCE_TOKENS) + fixedOverheadTokens < threshold;
     if (reason === "") {
       if (fitsWindow) {
         if (!firstRoundFit) firstRoundFit = candidate;
         latestRoundFit = candidate;
       }
-      if (!retainLatestRound && retainedTokens <= keepBudget) return candidate;
+      if (!retainLatestRound && retainedTokens <= keepBudget && fitsWindow) return candidate;
     } else {
       if (!firstToolFit && fitsWindow) firstToolFit = candidate;
       if (!firstToolUnderBudget && retainedTokens <= keepBudget) firstToolUnderBudget = candidate;

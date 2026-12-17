@@ -1471,6 +1471,7 @@ export class Agent {
     const force = options.force === true;
     const trigger = String(options.trigger || (force ? "manual" : "threshold"));
     const instruction = String(options.instruction || "").trim();
+    const postCompactGoal = this._buildGoalSnapshotCapsuleMessage(dynamicContext, "compact_end");
     const plan = {
       ...buildCompactionPlan({
         messages: this.messages,
@@ -1481,6 +1482,7 @@ export class Agent {
         maxKeepTokens: KEEP_RECENT_TOKENS,
         force,
         retainLatestRound: trigger === "manual" || trigger === "slash_command",
+        overheadTokens: this._requestOverheadTokens(toolSchemas, postCompactGoal),
       }),
       trigger,
     };
@@ -1567,7 +1569,6 @@ export class Agent {
       const documentCapsule = this._buildDocumentCapsuleMessage(compactDocuments, compactId);
       messagesBeforeCommit = this.messages.slice();
       this.messages.splice(plan.cutIndex, 0, compactMessage, ...(documentCapsule ? [documentCapsule] : []));
-      const postCompactGoal = this._buildGoalSnapshotCapsuleMessage(dynamicContext, "compact_end");
       if (postCompactGoal) this.messages.push(postCompactGoal);
       const updatedEstimate = this._estimateSendWindowContext(dynamicContext, toolSchemas);
       const updatedTokens = updatedEstimate.tokens;
@@ -1904,6 +1905,15 @@ export class Agent {
     return sendMessages.filter((message): message is ModelMessage => message !== null);
   }
 
+  /** Tokens the post-compaction request always carries outside the retained message suffix. */
+  _requestOverheadTokens(toolSchemas: object[] = [], extraMessage: ModelMessage | null = null) {
+    const systemMessage = this.messages[0]?.role === "system"
+      ? this.messages[0]
+      : { role: "system", content: getAgentPrompts(this._runLanguage).SYSTEM_PROMPT };
+    return estimateTokens(extraMessage ? [systemMessage, extraMessage] : [systemMessage])
+      + estimateToolSchemaTokens(toolSchemas);
+  }
+
   _estimateSendWindowContext(dynamicContext: DynamicContext | null = null, toolSchemas: object[] = []) {
     const estimateMessages = this._buildContextEstimateMessages(dynamicContext);
     const boundaryId = this._currentContextBoundaryId();
@@ -1956,6 +1966,7 @@ export class Agent {
       cutIndex: Number.isFinite(Number(plan.cutIndex)) ? Number(plan.cutIndex) : -1,
       keepBudget: Math.ceil(Number(plan.keepBudget) || 0),
       retainedTokens: Math.ceil(Number(plan.retainedTokens) || 0),
+      overheadTokens: Math.ceil(Number(plan.overheadTokens) || 0),
       sourceMessageCount: Math.max(0, Number(plan.sourceMessageCount || plan.sourceMessages?.length) || 0),
       retainedMessageCount: Math.max(0, Number(plan.retainedMessageCount || plan.retainedMessages?.length) || 0),
       storedTail: this.messages.slice(-8).map((msg, offset) => {
