@@ -36,7 +36,7 @@ One tab belongs to one session at a time. `qz.listTabs()` lists this session's t
 
 `qz script --session ID [FILE|-] [--args JSON]` runs JavaScript orchestration outside web pages. Read a local file or `-` for stdin; `--args` passes a JSON value exposed as `args`. Use top-level `await` and `return`, starting with a short comment stating the script's purpose. Every `timeout` option is in seconds; a value outside a call's range fails instead of being clamped. The outer script survives page navigation and provides `qz`, `args`, `trace()`, and `console`, without `document`/`window`, Node.js, `fs`, `process`, `require`, or `import`. Awaited SDK calls return business values directly and throw on failure.
 
-Bind `const page = qz.tab(tabRef)` and use:
+Bind `const page = qz.tab(tabRef)` and use only the qz SDK methods below (it is not a Playwright Page; read `{url,title}` from `qz.openTab`/`qz.listTabs` or `page.evaluate(() => ({url:location.href,title:document.title}))`):
 
 | Purpose | SDK methods |
 | --- | --- |

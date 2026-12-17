@@ -339,11 +339,12 @@ test("session lifecycle uses dedicated read routes and authoritative cancellatio
     [["list"], "qingzhou_list_drive_sessions", { sessions: [] }],
     [["show", "s"], "qingzhou_get_drive_session", { sessionId: "s", title: "Inspect page", status: "idle" }],
     [["cancel", "s"], "qingzhou_stop_session", { sessionId: "s", status: "ended" }],
+    [["delete", "s"], "qingzhou_delete_session", { sessionId: "s", deleted: true }],
   ]) {
     let count = 0;
     const deps = setup({ callTool: async (_endpoint, name, args) => {
       count++; assert.equal(name, method);
-      if (argv[0] === "show" || argv[0] === "cancel") assert.equal(args.sessionId, "s");
+      if (argv[0] === "show" || argv[0] === "cancel" || argv[0] === "delete") assert.equal(args.sessionId, "s");
       return result;
     } });
     assert.equal(await main(["session", ...argv, "--json"], deps), 0);
