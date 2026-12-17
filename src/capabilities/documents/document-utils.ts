@@ -710,7 +710,7 @@ function parseWorksheetXml(xml: string, name: string, sharedStrings: readonly st
   let rowMatch;
   while ((rowMatch = rowRe.exec(xml))) {
     const row = [];
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
     let cellMatch;
     while ((cellMatch = cellRe.exec(rowMatch[1]))) {
       const attrs = parseAttrs(cellMatch[1]);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocumentCodecs, BUILTIN_DOCUMENT_CODECS, documentCodecs } from "../../src/shared/documents/document-codecs.js";
 import { createJsonDocumentCodec } from "../fixtures/capabilities/example/json-document-codec.js";
+import { createZipBytes, openZip } from "../../src/shared/zip-bytes.js";
 import { DOCUMENT_OUTPUT_FORMATS } from "../../src/shared/documents/document-create-input.js";
 
 const bytes = new TextEncoder().encode('{"text":"Hello 你好"}');
@@ -124,4 +125,25 @@ test("PDF parser releases an aborted load and a later parse still succeeds", { t
   assert.equal(parsed.parser, "pdfjs");
   assert.deepEqual(parsed.warnings, []);
   assert.match(parsed.blocks.map(block => block.text).join(" "), /readable after cancellation/);
+});
+
+test("XLSX styled empty cells preserve the following cell's column", async () => {
+  const original = await documentCodecs.encode({ format: "xlsx", sheets: [{
+    name: "Grades", columns: ["Name", "Notes", "Grade"],
+    rows: [{ Name: "Student A", Notes: "", Grade: "95" }],
+  }] });
+  const zip = openZip(original, { decode: bytes => new TextDecoder().decode(bytes) });
+  const files = [];
+  for (const entry of zip.entries) {
+    let data = await zip.read(entry, 1_000_000);
+    if (entry.name === "xl/worksheets/sheet1.xml") {
+      const xml = new TextDecoder().decode(data).replace(/<c r="B2"[^>]*>[\s\S]*?<\/c>/, '<c r="B2" s="0"/>');
+      assert.match(xml, /<c r="B2" s="0"\/>/);
+      data = new TextEncoder().encode(xml);
+    }
+    files.push({ name: entry.name, data });
+  }
+  const bytes = createZipBytes(files, text => new TextEncoder().encode(text));
+  const model = await documentCodecs.parse(bytes, { filename: "grades.xlsx" });
+  assert.deepEqual(model.sheets[0].rows, [{ Name: "Student A", Notes: "", Grade: "95" }]);
 });
