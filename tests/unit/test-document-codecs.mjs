@@ -125,3 +125,16 @@ test("PDF parser releases an aborted load and a later parse still succeeds", { t
   assert.deepEqual(parsed.warnings, []);
   assert.match(parsed.blocks.map(block => block.text).join(" "), /readable after cancellation/);
 });
+
+test("DOCX round trips preserve literal markup and comparisons in lesson text", async () => {
+  const text = "TypeScript Array<T>, <div> and 0 < x > -1; literal &lt;b&gt;";
+  const bytes = await documentCodecs.encode({ format: "docx", blocks: [
+    { type: "heading", level: 1, text: "Working with <T>" },
+    { type: "paragraph", text },
+    { type: "table", columns: ["Example"], rows: [{ Example: "Map<K,V>" }] },
+  ] });
+  const model = await documentCodecs.parse(bytes, { filename: "lesson.docx" });
+  assert.equal(model.blocks[0].text, "Working with <T>");
+  assert.equal(model.blocks[1].text, text);
+  assert.deepEqual(model.blocks[2].rows, [{ Example: "Map<K,V>" }]);
+});
