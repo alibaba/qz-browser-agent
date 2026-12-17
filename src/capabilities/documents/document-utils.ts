@@ -1117,12 +1117,13 @@ function parseCsvRows(text: string) {
     else if (ch === ",") {
       row.push(cell);
       cell = "";
-    } else if (ch === "\n") {
+    } else if (ch === "\n" || ch === "\r") {
       row.push(cell);
       rows.push(row);
+      if (ch === "\r" && next === "\n") i++;
       row = [];
       cell = "";
-    } else if (ch !== "\r") cell += ch;
+    } else cell += ch;
   }
   row.push(cell);
   if (row.some(value => value !== "")) rows.push(row);
