@@ -63,6 +63,8 @@ await stopCapturesPopupsAcceptedBeforeRevocation();
 await selectedDriveTabsAreValidatedBeforeStop();
 await concurrentDriveStopsKeepTheFirstRetentionDecision();
 await retentionCleanupRetriesWithoutOrphaningTheSession();
+await mcpDeleteValidatesKeepRefsAndCleansTabsBeforeStorageDelete();
+await mcpBridgeNormalSessionStopRecordsIdempotentRetentionAndResetsOnNewRun();
 
 console.log("session command runtime integration tests passed");
 
@@ -2273,6 +2275,111 @@ async function retentionCleanupRetriesWithoutOrphaningTheSession() {
   assert.deepEqual(cleaned, ['retention-old', 'retention-old']);
 }
 
+async function mcpDeleteValidatesKeepRefsAndCleansTabsBeforeStorageDelete() {
+  const cleanedResources = [];
+  const metadataAtTabClose = [];
+  const f = createFixture({
+    removeSessionResources: async id => { cleanedResources.push(id); },
+  });
+  await f.repository.createMetadata({ id: "drive-delete", title: "Drive delete", source: "external-drive" });
+  f.setRuntime("drive-delete", {
+    status: "running",
+    running: true,
+    ownedTabIds: [31, 32, 33],
+    createdTabIds: [31, 32],
+    popupTabIds: [34],
+    tabAliases: { result: 31, temp: 32 },
+  });
+  let releasedDriveRun = "";
+  f.supervisor.takeDriveRunForRelease = () => "drive-run-active";
+  f.supervisor.finishDriveRunRelease = (_id, runId) => { releasedDriveRun = runId; };
+
+  await assert.rejects(
+    f.commands.deleteSessionRuntime("drive-delete", { source: "mcp_bridge", keepTabRefs: ["missing"] }),
+    error => error.code === "BATCH_TAB_REFERENCE_ERROR",
+  );
+  assert.ok(await f.repository.getMetadata("drive-delete"), "invalid keepTabRefs must abort deletion before revoking or deleting metadata");
+  assert.equal(f.releasedRuns.length, 0);
+
+  const deleted = await f.commands.deleteSessionRuntime("drive-delete", {
+    source: "mcp_bridge",
+    keepTabRefs: ["result", 33],
+  });
+  assert.deepEqual(deleted, { sessionId: "drive-delete", deleted: true, existed: true, stopped: true, hadRuntime: true });
+  assert.equal(await f.repository.getMetadata("drive-delete"), null);
+  assert.equal(releasedDriveRun, "drive-run-active");
+  assert.ok(f.releasedRuns.some(item => item.sessionId === "drive-delete" && item.runId === "drive-run-active" && item.eventType === "delete_session"));
+  assert.deepEqual(cleanedResources, ["drive-delete"]);
+  assert.equal(f.closedTabs.length, 1);
+  assert.equal(f.closedTabs[0][0], "drive-delete");
+  assert.equal(f.closedTabs[0][1].deleting, true);
+  assert.deepEqual(f.closedTabs[0][1].keepTabIds, [31, 33]);
+  assert.deepEqual(f.closedTabs[0][1].createdTabIds, [31, 32]);
+  assert.deepEqual(f.closedTabs[0][1].popupTabIds, [34]);
+  assert.deepEqual(f.groupSyncs, [["drive-delete", false]], "explicit delete must schedule tab-group sync after runtime removal so kept tabs ungroup");
+
+  const uiFixture = createFixture({
+    wrapRepository: base => ({
+      ...base,
+      async deleteSession(id, opts) {
+        metadataAtTabClose.push([id, uiFixture.closedTabs.length, Boolean((await base.listMetadata())[id])]);
+        return base.deleteSession(id, opts);
+      },
+    }),
+  });
+  await uiFixture.repository.createMetadata({ id: "ui-drive-delete", source: "external-drive" });
+  uiFixture.setRuntime("ui-drive-delete", { status: "idle", ownedTabIds: [51], createdTabIds: [51], popupTabIds: [52] });
+  await uiFixture.commands.deleteSessionRuntime("ui-drive-delete", { source: "ui" });
+  assert.equal(uiFixture.closedTabs.length, 1);
+  assert.equal(uiFixture.closedTabs[0][0], "ui-drive-delete");
+  assert.equal(uiFixture.closedTabs[0][1], "delete_session");
+  assert.deepEqual(metadataAtTabClose, [["ui-drive-delete", 1, true]], "tabs must settle before session metadata is deleted");
+  assert.equal(await uiFixture.repository.getMetadata("ui-drive-delete"), null);
+}
+
+async function mcpBridgeNormalSessionStopRecordsIdempotentRetentionAndResetsOnNewRun() {
+  const f = createFixture();
+  await f.repository.createMetadata({ id: "normal-mcp-task", title: "Normal MCP task" });
+  f.agent("normal-mcp-task");
+  f.setRuntime("normal-mcp-task", {
+    status: "running",
+    running: true,
+    runId: "run-1",
+    ownedTabIds: [61, 62],
+    createdTabIds: [61, 62],
+    tabAliases: { report: 61, scratch: 62 },
+  });
+  await f.commands.stopSessionRuntime("normal-mcp-task", {
+    source: "mcp_bridge",
+    cascade: false,
+    keepTabRefs: ["report"],
+  });
+  assert.deepEqual(f.runtimes.get("normal-mcp-task").driveKeepTabIds, [61]);
+  assert.deepEqual(f.closedTabs.at(-1)[1].keepTabIds, [61]);
+  assert.equal(f.closedTabs.at(-1)[1].blocked(), false);
+
+  f.setRuntime("normal-mcp-task", { tabAliases: {}, ownedTabIds: [], createdTabIds: [] });
+  await f.commands.stopSessionRuntime("normal-mcp-task", {
+    source: "mcp_bridge",
+    cascade: false,
+    keepTabRefs: ["scratch"],
+  });
+  assert.deepEqual(
+    f.runtimes.get("normal-mcp-task").driveKeepTabIds,
+    [61],
+    "repeated normal-session MCP stop must keep the original retention decision after aliases expire",
+  );
+
+  const restarted = reduceSessionRuntime(f.runtimes.get("normal-mcp-task"), {
+    type: "agent_start",
+    runId: "run-2",
+    startedAt: "2026-12-16T00:00:00Z",
+  });
+  assert.equal(restarted.driveKeepTabs, null);
+  assert.equal(restarted.driveKeepTabIds, null);
+  assert.equal(restarted.driveRespectHandoff, null);
+}
+
 function createFixture(options = {}) {
   const baseRepository = createSessionRepository({ storage: options.storage || createMemoryStorage() });
   const repository = options.wrapRepository?.(baseRepository) || baseRepository;
@@ -2296,6 +2403,7 @@ function createFixture(options = {}) {
   const browserContextCalls = [];
   const releasedRuns = [];
   const automationSyncCalls = [];
+  const groupSyncs = [];
   let runtimeRevision = 0;
 
   const normalizeId = value => String(value || "").trim();
@@ -2518,6 +2626,7 @@ function createFixture(options = {}) {
       },
       closeOwnedTabsAfterTerminal: async (id, reason) => closedTabs.push([id, reason]),
       settleStoppedDriveTabs: async (id, options) => closedTabs.push([id, options]),
+      scheduleGroupSync: id => groupSyncs.push([id, runtimes.has(normalizeId(id))]),
     },
     sessionRuntimeReady: Promise.resolve(),
     sessionSupervisor: supervisor,
@@ -2618,6 +2727,7 @@ function createFixture(options = {}) {
     browserContextCalls,
     releasedRuns,
     automationSyncCalls,
+    groupSyncs,
     agent,
     setRuntime,
   };

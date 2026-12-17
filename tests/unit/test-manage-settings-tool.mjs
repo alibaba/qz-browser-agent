@@ -509,7 +509,7 @@ const capabilityResult = await tools.executeTool("manage_settings", {
 }, null, { source: "test" });
 assert.equal(capabilityResult.config.provider, "zhipuai");
 assert.equal(capabilityResult.config.model, "GLM-5V-Turbo");
-assert.equal(capabilityResult.config.contextWindow, 200000, "model changes should prefer the SDK context window over the older official value");
+assert.equal(capabilityResult.config.contextWindow, 202752, "model changes should prefer the SDK context window over the older official value");
 assert.equal(capabilityResult.config.vision, true, "model changes should auto-fill default vision capability");
 assert.equal(capabilityResult.config.apiKey, zhipuSecret);
 assert.equal(capabilityResult.config.providerApiKeys.zhipuai, zhipuSecret);
@@ -522,7 +522,7 @@ const rateLimitOnlyResult = await tools.executeTool("manage_settings", {
 }, null, { source: "test" });
 assert.equal(rateLimitOnlyResult.config.provider, "zhipuai", "rate-limit recovery should keep the current provider");
 assert.equal(rateLimitOnlyResult.config.model, "GLM-5V-Turbo", "rate-limit recovery should keep the current model");
-assert.equal(rateLimitOnlyResult.config.contextWindow, 200000, "rate-limit recovery should keep the current context window");
+assert.equal(rateLimitOnlyResult.config.contextWindow, 202752, "rate-limit recovery should keep the current context window");
 assert.equal(rateLimitOnlyResult.config.vision, true, "rate-limit recovery should keep the current vision setting");
 assert.equal(rateLimitOnlyResult.config.requestRateLimit, true, "rate-limit recovery should enable the global request-limit setting");
 assert.deepEqual(rateLimitOnlyResult.config.modelParameters, { thinking: { type: "enabled" } }, "unrelated settings updates should preserve model parameters");
@@ -535,7 +535,7 @@ const redundantProviderResult = await tools.executeTool("manage_settings", {
   debugMode: true,
 }, null, { source: "test" });
 assert.equal(redundantProviderResult.config.model, "GLM-5V-Turbo", "redundant same-provider updates should not clear the model");
-assert.equal(redundantProviderResult.config.contextWindow, 200000, "redundant same-provider updates should keep existing context window");
+assert.equal(redundantProviderResult.config.contextWindow, 202752, "redundant same-provider updates should keep existing context window");
 assert.deepEqual(redundantProviderResult.config.modelParameters, { thinking: { type: "enabled" } }, "repeating the same provider/model should preserve its parameters");
 assert.equal(runtimeConfig.getCurrentRuntimeConfigSnapshot().apiKey, zhipuSecret, "redundant same-provider updates should keep the provider secret");
 
@@ -620,7 +620,7 @@ const applyPresetResult = await tools.executeTool("manage_settings", {
 }, null, { source: "test" });
 assert.equal(applyPresetResult.config.provider, "zhipuai");
 assert.equal(applyPresetResult.config.model, "GLM-5V-Turbo");
-assert.equal(applyPresetResult.config.contextWindow, 200000);
+assert.equal(applyPresetResult.config.contextWindow, 202752);
 assert.equal(applyPresetResult.config.vision, true);
 assert.equal(runtimeConfig.getCurrentRuntimeConfigSnapshot().apiKey, zhipuSecret, "apply_preset should restore the preset provider secret internally");
 assert.equal(applyPresetResult.config.apiKey, zhipuSecret);

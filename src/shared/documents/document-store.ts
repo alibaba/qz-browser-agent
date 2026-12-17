@@ -36,7 +36,7 @@ import { compareBeijingDateTimeDesc, nowBeijingDateTime } from "../time-utils.js
 import { assertMessageDocumentOwnership } from "./document-attachments.js";
 
 const DB_NAME = "qz-browser-agent-documents";
-const MIN_DB_VERSION = 1;
+const MIN_DB_VERSION = 2;
 const FILES_STORE = "files";
 const MODELS_STORE = "models";
 const ARTIFACTS_STORE = "artifacts";
@@ -409,18 +409,28 @@ function requestDocumentDb(version?: number) {
       : indexedDB.open(DB_NAME, version);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(FILES_STORE)) {
-        const files = db.createObjectStore(FILES_STORE, { keyPath: "id" });
-        files.createIndex("updatedAt", "updatedAt", { unique: false });
+      const tx = req.transaction;
+      const files = db.objectStoreNames.contains(FILES_STORE)
+        ? tx?.objectStore(FILES_STORE)
+        : db.createObjectStore(FILES_STORE, { keyPath: "id" });
+      if (files) {
+        if (!files.indexNames.contains("updatedAt")) files.createIndex("updatedAt", "updatedAt", { unique: false });
+        if (!files.indexNames.contains("sessionId")) files.createIndex("sessionId", "sessionId", { unique: false });
       }
-      if (!db.objectStoreNames.contains(MODELS_STORE)) {
-        const models = db.createObjectStore(MODELS_STORE, { keyPath: "id" });
-        models.createIndex("fileId", "fileId", { unique: false });
-        models.createIndex("updatedAt", "updatedAt", { unique: false });
+      const models = db.objectStoreNames.contains(MODELS_STORE)
+        ? tx?.objectStore(MODELS_STORE)
+        : db.createObjectStore(MODELS_STORE, { keyPath: "id" });
+      if (models) {
+        if (!models.indexNames.contains("fileId")) models.createIndex("fileId", "fileId", { unique: false });
+        if (!models.indexNames.contains("updatedAt")) models.createIndex("updatedAt", "updatedAt", { unique: false });
+        if (!models.indexNames.contains("sessionId")) models.createIndex("sessionId", "sessionId", { unique: false });
       }
-      if (!db.objectStoreNames.contains(ARTIFACTS_STORE)) {
-        const artifacts = db.createObjectStore(ARTIFACTS_STORE, { keyPath: "id" });
-        artifacts.createIndex("updatedAt", "updatedAt", { unique: false });
+      const artifacts = db.objectStoreNames.contains(ARTIFACTS_STORE)
+        ? tx?.objectStore(ARTIFACTS_STORE)
+        : db.createObjectStore(ARTIFACTS_STORE, { keyPath: "id" });
+      if (artifacts) {
+        if (!artifacts.indexNames.contains("updatedAt")) artifacts.createIndex("updatedAt", "updatedAt", { unique: false });
+        if (!artifacts.indexNames.contains("sessionId")) artifacts.createIndex("sessionId", "sessionId", { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -431,6 +441,35 @@ function requestDocumentDb(version?: number) {
 function deleteOwnedRecords(store: IDBObjectStore, sessionId: string, sourceTool = "") {
   return new Promise<number>((resolve, reject) => {
     let count = 0;
+    const hasSessionIndex = Boolean(store.indexNames?.contains?.("sessionId"));
+    if (hasSessionIndex && typeof IDBKeyRange !== "undefined") {
+      const index = store.index("sessionId");
+      const range = IDBKeyRange.only(sessionId);
+      if (!sourceTool && typeof index.openKeyCursor === "function") {
+        const request = index.openKeyCursor(range);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return resolve(count);
+          store.delete(cursor.primaryKey);
+          count += 1;
+          cursor.continue();
+        };
+        request.onerror = () => reject(request.error);
+        return;
+      }
+      const request = index.openCursor(range);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(count);
+        if (!sourceTool || cursor.value.sourceTool === sourceTool) {
+          cursor.delete();
+          count += 1;
+        }
+        cursor.continue();
+      };
+      request.onerror = () => reject(request.error);
+      return;
+    }
     const request = store.openCursor();
     request.onsuccess = () => {
       const cursor = request.result;

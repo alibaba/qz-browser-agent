@@ -106,7 +106,7 @@ test("legacy provider IDs preserve saved presets, credentials, usage and manual 
     moonshotai: "https://api.moonshot.cn/v1/chat/completions",
     bailian: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
     kimicode: "https://api.kimi.com/coding/v1/messages",
-    minimaxcn: "https://api.minimaxi.com/anthropic/v1/messages",
+    minimaxcn: "https://api.minimax.cn/anthropic/v1/messages",
   };
   const savedPresets = Object.entries(keys).map(([provider, apiKey], index) => ({
     id: `legacy-preset-${provider}`, name: `Saved ${provider}`, provider, apiKey,

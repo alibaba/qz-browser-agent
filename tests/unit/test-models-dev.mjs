@@ -293,9 +293,13 @@ test("known SDK models and private fallbacks resolve without any network request
   assert.equal((await matchConfiguredModelCapabilities({ provider: "bailian", model: "qwen3.7-max" })).source, "models.dev");
   const miniMax = await matchConfiguredModelCapabilities({ provider: "minimaxcn", model: "MiniMax-M3" });
   assert.equal(miniMax.contextWindow, snapshot["minimax-cn"].models["MiniMax-M3"].limit.context);
-  assert.notEqual(miniMax.contextWindow, 1_000_000, "the older curated context cannot shadow SDK metadata");
   assert.equal(miniMax.vision, true);
   assert.equal(miniMax.source, "models.dev");
+  const zhipu = await matchConfiguredModelCapabilities({ provider: "zhipuai", model: "GLM-5V-Turbo" });
+  assert.equal(zhipu.contextWindow, snapshot.zhipuai.models["glm-5v-turbo"].limit.context);
+  assert.notEqual(zhipu.contextWindow, 200 * 1024, "the older curated context cannot shadow SDK metadata");
+  assert.equal(zhipu.vision, true);
+  assert.equal(zhipu.source, "models.dev");
   const codex = await matchConfiguredModelCapabilities({ provider: "openaicodex", model: "gpt-5.6-sol" });
   assert.equal(codex.contextWindow, 272000);
   assert.equal(codex.source, "qz-openai-codex-provider-metadata");

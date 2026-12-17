@@ -12,6 +12,7 @@ interface RepositoryOptions {
   storage?: StorageAdapter;
   clock?(): number;
   normalizeRuntime?(input: unknown, sessionId: string, now: number): RuntimeCheckpoint;
+  maxDeletedTombstones?: number;
 }
 interface PendingRuntime {
   runtime: RuntimeCheckpoint;
@@ -68,6 +69,7 @@ import {
 export const LEGACY_SESSION_RUNTIME_KEY = "_session_runtime";
 export const SESSION_RUNTIME_PREFIX = "_session_runtime_";
 export const SESSION_RUNTIME_MIGRATION_KEY = "_session_runtime_schema_version";
+export const DELETION_TOMBSTONE_LIMIT = 512;
 export { SESSION_TRANSCRIPT_CHECKPOINT_PREFIX } from "../../shared/session/session-store.js";
 
 export class StaleSessionLeaseError extends Error {
@@ -99,6 +101,7 @@ export function createSessionRepository({
   storage,
   clock = () => Date.now(),
   normalizeRuntime = normalizeRuntimeCheckpoint,
+  maxDeletedTombstones = DELETION_TOMBSTONE_LIMIT,
 }: RepositoryOptions = {}) {
   const storageArea = requireStorage(storage);
   const imagePersistence = sessionImagePersistence(storageArea);
@@ -109,7 +112,9 @@ export function createSessionRepository({
   const runtimePending = new Map<string, PendingRuntime>();
   const transcriptBases = new Map<string, TranscriptCheckpointBase>();
   const transcriptPending = new Map<string, PendingTranscriptCheckpoint>();
-  const deletedSessionIds = new Set<string>();
+  const tombstoneLimit = Math.max(1, Math.floor(Number(maxDeletedTombstones) || DELETION_TOMBSTONE_LIMIT));
+  const deletionTokens = new Map<string, symbol>();
+  const activeDeletions = new Map<string, number>();
 
   async function listMetadata() {
     const { [SESSIONS_KEY]: stored = {} } = await storageArea.get(SESSIONS_KEY);
@@ -130,7 +135,7 @@ export function createSessionRepository({
       const hydrated = [];
       for (const id of ids) {
         const session = sessions[id];
-        if (!session) continue;
+        if (!session || session.driveRetentionPending === true || deletionTokens.has(id)) continue;
         const current = normalizeSessionListSummary(session.listSummary);
         if (!force && hasListSummary(current)) {
           hydrated.push(session);
@@ -182,7 +187,7 @@ export function createSessionRepository({
       });
       sessions[id] = session;
       await storageArea.set({ [SESSIONS_KEY]: sessions });
-      deletedSessionIds.delete(id);
+      deletionTokens.delete(id);
       return session;
     });
   }
@@ -227,56 +232,108 @@ export function createSessionRepository({
     });
   }
 
-  function beginDeletion(sessionId: string) {
-    const id = requireSessionId(sessionId);
-    deletedSessionIds.add(id);
-    transcriptBases.delete(id);
-    transcriptPending.delete(id);
+  function trimDeletionTokens() {
+    if (deletionTokens.size <= tombstoneLimit) return;
+    for (const key of deletionTokens.keys()) {
+      if (deletionTokens.size <= tombstoneLimit) break;
+      if (activeDeletions.has(key)) continue;
+      deletionTokens.delete(key);
+    }
   }
 
-  function deleteSession(sessionId: string, { strict = false } = {}) {
+  function applyDeletionBarrier(id: string, token = deletionTokens.get(id) ?? Symbol(id)) {
+    deletionTokens.delete(id);
+    deletionTokens.set(id, token);
+    transcriptBases.delete(id);
+    transcriptPending.delete(id);
+    trimDeletionTokens();
+    return token;
+  }
+
+  function beginDeletion(sessionId: string) {
     const id = requireSessionId(sessionId);
-    beginDeletion(id);
-    return metadataQueue.run(async () => {
-      // A create queued before this delete may have cleared the eager tombstone.
-      beginDeletion(id);
+    applyDeletionBarrier(id);
+  }
+
+  function deleteSession(sessionId: string, { strict = false, deferImageSweep = false } = {}) {
+    const id = requireSessionId(sessionId);
+    const token = Symbol(id);
+    activeDeletions.set(id, (activeDeletions.get(id) || 0) + 1);
+    applyDeletionBarrier(id, token);
+    const releaseActiveDeletion = () => {
+      const remaining = (activeDeletions.get(id) || 1) - 1;
+      if (remaining > 0) activeDeletions.set(id, remaining);
+      else activeDeletions.delete(id);
+      trimDeletionTokens();
+    };
+    const cleanup = (label: string, operation: () => Promise<unknown>) => (
+      strict
+        ? operation()
+        : operation().catch(error => console.warn(`[轻舟] deleted Session ${label} cleanup failed`, error))
+    );
+    const removeMetadata = async () => {
       const sessions = await listMetadata();
       const existed = Boolean(sessions[id]);
-      const removeMetadata = async () => {
-        const parentId = normalizeParentSessionId(sessions[id]?.parentSessionId);
-        delete sessions[id];
-        for (const session of Object.values(sessions)) {
-          if (normalizeParentSessionId(session.parentSessionId) === id) session.parentSessionId = parentId;
-        }
-        await storageArea.set({ [SESSIONS_KEY]: sessions });
-      };
-      const cleanup = async (label: string, operation: () => Promise<unknown>) => {
-        if (strict) await operation();
-        else await operation().catch(error => console.warn(`[轻舟] deleted Session ${label} cleanup failed`, error));
-      };
-      // Retention keeps its pending metadata until every store has been cleaned, so failure is retryable.
-      if (!strict) await removeMetadata();
-      await cleanup("record", () => recordQueues.run(id, () => storageArea.remove([
+      const parentId = normalizeParentSessionId(sessions[id]?.parentSessionId);
+      delete sessions[id];
+      for (const session of Object.values(sessions)) {
+        if (normalizeParentSessionId(session.parentSessionId) === id) session.parentSessionId = parentId;
+      }
+      await storageArea.set({ [SESSIONS_KEY]: sessions });
+      return existed;
+    };
+    const startStoreCleanup = () => [
+      cleanup("record", () => recordQueues.run(id, () => storageArea.remove([
         recordKey(id), transcriptCheckpointKey(id), `_session_import_dedup_${id}`,
-      ])));
-      await cleanup("conversation", () => conversationQueues.run(id, () => storageArea.remove(activeConversationKey(id))));
-      await cleanup("runtime", () => deleteRuntime(id));
-      if (strict) {
+      ]))),
+      cleanup("conversation", () => conversationQueues.run(id, () => storageArea.remove(activeConversationKey(id)))),
+      cleanup("runtime", () => deleteRuntime(id)),
+    ];
+
+    if (!strict) {
+      return metadataQueue.run(async () => {
+        // A create queued before this delete may have cleared the eager tombstone.
+        applyDeletionBarrier(id, token);
+        const existed = await removeMetadata();
+        // Release pinned identifiers and enqueue per-session removals before releasing
+        // metadataQueue so a later recreation of the same ID cannot lose its own pins or records.
+        imagePersistence.forgetSession(id);
+        const removals = startStoreCleanup();
+        return { existed, removals };
+      }).then(async ({ existed, removals }) => {
+        await Promise.all(removals);
+        if (deletionTokens.get(id) === token) imagePersistence.forgetSession(id);
+        if (deferImageSweep) imagePersistence.scheduleSweep();
+        else await cleanup("image", () => imagePersistence.sweep(""));
+        return { sessionId: id, deleted: true, existed };
+      }).catch(error => {
+        if (deletionTokens.get(id) === token) deletionTokens.delete(id);
+        throw error;
+      }).finally(releaseActiveDeletion);
+    }
+
+    // Retention keeps its pending metadata until every store has been cleaned, so failure is retryable,
+    // without holding metadataQueue across per-session removals and image sweeping.
+    return metadataQueue.run(async () => {
+      applyDeletionBarrier(id, token);
+      const sessions = await listMetadata();
+      const removals = startStoreCleanup();
+      return { existed: Boolean(sessions[id]), removals };
+    }).then(async ({ existed, removals }) => {
+      await Promise.all(removals);
+      if (deletionTokens.get(id) === token) imagePersistence.forgetSession(id);
+      await imagePersistence.sweep(id);
+      await metadataQueue.run(async () => {
         const values = await storageArea.get(LEGACY_SESSION_RUNTIME_KEY);
         const legacy = { ...record(values[LEGACY_SESSION_RUNTIME_KEY]) };
         if (Object.hasOwn(legacy, id)) {
           delete legacy[id];
           await storageArea.set({ [LEGACY_SESSION_RUNTIME_KEY]: legacy });
         }
-      }
-      imagePersistence.forgetSession(id);
-      await cleanup("image", () => imagePersistence.sweep(strict ? id : ""));
-      if (strict) await removeMetadata();
+        await removeMetadata();
+      });
       return { sessionId: id, deleted: true, existed };
-    }).catch(error => {
-      if (!strict) deletedSessionIds.delete(id);
-      throw error;
-    });
+    }).finally(releaseActiveDeletion);
   }
 
   async function readRecord(sessionId: string) {
@@ -580,15 +637,18 @@ export function createSessionRepository({
     readRuntimeBatch,
     writeRuntime,
     deleteRuntime,
-    isWriteBlocked: (sessionId: string) => deletedSessionIds.has(requireSessionId(sessionId)),
+    isWriteBlocked: (sessionId: string) => deletionTokens.has(requireSessionId(sessionId)),
     migrateLegacyRuntime,
-    flush: () => Promise.all([
-      metadataQueue.onIdle(),
-      recordQueues.onIdle(),
-      conversationQueues.onIdle(),
-      runtimeQueues.onIdle(),
-      ...[...runtimePending.keys()].map(flushRuntime),
-    ]),
+    flush: async () => {
+      await Promise.all([
+        metadataQueue.onIdle(),
+        recordQueues.onIdle(),
+        conversationQueues.onIdle(),
+        runtimeQueues.onIdle(),
+        ...[...runtimePending.keys()].map(flushRuntime),
+      ]);
+      await imagePersistence.flush();
+    },
   });
 
   function replaceActiveConversation(sessionId: string, conversation: unknown) {
@@ -609,7 +669,7 @@ export function createSessionRepository({
   }
 
   function assertSessionWritable(sessionId: string) {
-    if (deletedSessionIds.has(sessionId)) throw new DeletedSessionWriteError(sessionId);
+    if (deletionTokens.has(sessionId)) throw new DeletedSessionWriteError(sessionId);
   }
 }
 

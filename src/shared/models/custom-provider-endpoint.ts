@@ -7,6 +7,21 @@ export function normalizeCustomProtocol(value: unknown) {
   return String(value || "").trim().toLowerCase() || "openai";
 }
 
+function isLikelySchemelessHost(raw: string, url: URL) {
+  const authority = raw.split(/[/?#]/, 1)[0] || "";
+  if (!authority || authority.includes("@") || authority.includes("_")) return false;
+  if (url.hostname === "localhost" || url.hostname.startsWith("[")) return true;
+  const rawHost = authority.replace(/:\d+$/, "");
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(rawHost)) return true;
+  if (!rawHost.includes(".") && /^\d+$/.test(rawHost)) return false;
+  const labels = url.hostname.split(".");
+  if (!labels.every(label => /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(label))) return false;
+  if (url.port) return true;
+  if (labels.length < 2) return false;
+  const tld = labels[labels.length - 1];
+  return /^(?:[a-z]{2,63}|xn--[a-z\d-]{2,59})$/i.test(tld);
+}
+
 export function suggestCustomProviderEndpoint(value: unknown = "", protocol: unknown = "openai") {
   const raw = String(value || "").trim();
   if (!raw) return null;
@@ -23,6 +38,8 @@ export function suggestCustomProviderEndpoint(value: unknown = "", protocol: unk
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password) return null;
+  if (!hasScheme && !isLikelySchemelessHost(raw, url)) return null;
 
   const path = url.pathname.replace(/\/+$/, "");
   if (!path) {

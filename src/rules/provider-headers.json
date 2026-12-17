@@ -73,7 +73,7 @@
       ]
     },
     "condition": {
-      "urlFilter": "|https://opencode.ai/zen/go/v1/",
+      "urlFilter": "|https://opencode.ai/inference/go/openai/v1/",
       "resourceTypes": [
         "xmlhttprequest"
       ]

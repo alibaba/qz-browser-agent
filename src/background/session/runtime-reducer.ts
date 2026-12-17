@@ -117,6 +117,9 @@ export function reduceSessionRuntimePatch(previous: Partial<SessionRuntime> = {}
         endedAt: "",
         reason: "",
         tracker: null,
+        driveKeepTabs: null,
+        driveKeepTabIds: null,
+        driveRespectHandoff: null,
       };
     case "agent_start":
       return {
@@ -132,6 +135,9 @@ export function reduceSessionRuntimePatch(previous: Partial<SessionRuntime> = {}
         currentToolStartedAt: "",
         currentTool: null,
         tracker: null,
+        driveKeepTabs: null,
+        driveKeepTabIds: null,
+        driveRespectHandoff: null,
       };
     case "tool_execution_start":
     case "tool_execution_update": {

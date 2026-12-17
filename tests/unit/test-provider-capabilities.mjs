@@ -167,12 +167,35 @@ test('legacy Codex saved options and auth status stay wire-compatible through de
 });
 
 
-test('Codex model discovery falls back on HTTP, malformed or filtered-empty results and propagates cancellation', async t => {
+test('Codex model discovery uses 0.169.0 client_version, honors definition.endpoint, falls back on HTTP/malformed results, and propagates cancellation', async t => {
+  const { resolveCodexEndpoint, resolveCodexModelsEndpoint } = await import('../../src/capabilities/provider-codex/endpoints.js');
+  assert.equal(resolveCodexEndpoint(''), 'https://chatgpt.com/backend-api/codex/responses?client_version=0.0.0');
+  assert.equal(resolveCodexModelsEndpoint(''), 'https://chatgpt.com/backend-api/codex/models?client_version=0.169.0');
+  assert.equal(
+    resolveCodexModelsEndpoint('https://chatgpt.com/backend-api/codex/responses?client_version=0.0.0'),
+    'https://chatgpt.com/backend-api/codex/models?client_version=0.169.0',
+  );
+  assert.equal(
+    resolveCodexModelsEndpoint('https://proxy.example/codex/responses?client_version=0.999.0'),
+    'https://proxy.example/codex/models?client_version=0.999.0',
+  );
+
   const priorChrome = globalThis.chrome;
   const priorFetch = globalThis.fetch;
   globalThis.chrome = { storage: { local: { get: async () => ({ openaiCodexAuth: { access: 'synthetic', refresh: '', expires: Date.now() + 3600000, accountId: 'fixture' } }) } } };
   t.after(() => { globalThis.chrome = priorChrome; globalThis.fetch = priorFetch; });
   const definition = getProviderDef('openaicodex');
+  assert.equal(resolveCodexEndpoint(definition.endpoint), 'https://chatgpt.com/backend-api/codex/responses?client_version=0.0.0');
+  assert.equal(resolveCodexModelsEndpoint(definition.modelsEndpoint || definition.endpoint), 'https://chatgpt.com/backend-api/codex/models?client_version=0.169.0');
+  const seenUrls = [];
+  globalThis.fetch = async url => {
+    seenUrls.push(String(url));
+    return Response.json({ models: [{ slug: 'gpt-5.7-custom', display_name: 'GPT-5.7 Custom', context_window: 200000 }] });
+  };
+  const customEndpointResult = await listProviderModels('openaicodex', { ...definition, modelsEndpoint: '', endpoint: 'https://proxy.example/codex/responses?client_version=0.0.0', baseUrl: '' }, '');
+  assert.equal(seenUrls[0], 'https://proxy.example/codex/models?client_version=0.169.0');
+  assert.equal(customEndpointResult.models[0].id, 'gpt-5.7-custom');
+
   for (const response of [new Response('unavailable', { status: 503 }), new Response('invalid'), Response.json({ models: [{ id: 'codex-auto-review' }] })]) {
     globalThis.fetch = async () => response;
     const result = await listProviderModels('openaicodex', definition, '');

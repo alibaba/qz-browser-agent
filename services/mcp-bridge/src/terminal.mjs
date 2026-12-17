@@ -449,6 +449,10 @@ export function renderResult(parsed, result, options = {}) {
       out.line(result?.stopped ? "Task stopped" : "Task has no active run", "accent");
       out.field("Task", result?.sessionId || parsed.id);
       if (result?.status) out.field("Status", label(result.status));
+    } else if (action === "delete") {
+      out.line(result?.deleted === false ? "Task was not deleted" : result?.existed === false ? "Task already deleted" : "Task deleted",
+        result?.deleted === false ? "waiting" : "accent");
+      out.field("Task", result?.sessionId || parsed.id);
     }
   } else if (command === "browsers") {
     if (action === "forget") {
@@ -472,11 +476,53 @@ export function renderResult(parsed, result, options = {}) {
     out.field("MCP", result?.mcpUrl);
     if (result?.connected) out.script(`qz create "Summarize the current page."${client}`);
   } else if (command === "status") {
-    out.line(result?.connected ? "Connected to qz" : result?.running ? "Service running · browser disconnected" : "Local service stopped", result?.connected ? "accent" : "waiting");
+    const probe = result?.probe && typeof result.probe === "object" ? result.probe : null;
+    const blockedTabs = Array.isArray(probe?.blockedTabs) ? probe.blockedTabs : [];
+    const degraded = Boolean(result?.connected && (blockedTabs.length > 0 || probe?.healthy === false));
+    out.line(
+      !result?.connected
+        ? (result?.running ? "Service running · browser disconnected" : "Local service stopped")
+        : blockedTabs.length > 0
+          ? `Connected to qz · ${blockedTabs.length} blocked ${blockedTabs.length === 1 ? "tab" : "tabs"}`
+          : degraded
+            ? "Connected to qz · degraded"
+            : "Connected to qz",
+      result?.connected && !degraded ? "accent" : "waiting",
+    );
     out.field("Service", result?.endpoint);
     if (result?.connected) {
       out.field("Browsers", result.clientCount ?? result.clients?.length ?? 1);
       for (const client of result.clients || []) out.field(client.name || "Client", client.clientId);
+      if (probe) {
+        if (probe.openTabs || probe.ownedTabs || probe.debuggerAttachedTabs) {
+          out.field("Tabs", `${probe.openTabs ?? 0} open · ${probe.ownedTabs ?? 0} owned · ${probe.debuggerAttachedTabs ?? 0} debug`);
+        }
+        if (probe.totalDriveSessions || probe.activeTasks || probe.waitingUserTasks) {
+          const parts = [];
+          if (probe.totalDriveSessions) parts.push(`${probe.activeDriveSessions ?? 0}/${probe.totalDriveSessions} sessions`);
+          if (probe.activeTasks) parts.push(`${probe.activeTasks} running`);
+          if (probe.waitingUserTasks) parts.push(`${probe.waitingUserTasks} waiting`);
+          out.field("Work", parts.join(" · "));
+        }
+        if (result.inflight || result.pending) {
+          out.field("Queue", `${result.inflight ?? 0} inflight (${Math.round(probe.oldestInflightSeconds || 0)}s) · ${result.pending ?? 0} pending`);
+        }
+      }
+      for (const tab of blockedTabs) {
+        out.line();
+        const kind = tab.reason === "javascript_dialog"
+          ? `${tab.dialogType || "dialog"} (${Math.round(tab.blockedSeconds || 0)}s)`
+          : `main thread blocked (${Math.round(tab.blockedSeconds || 0)}s)`;
+        out.field(`Blocked tab #${tab.tabId}`, kind);
+        if (tab.sessionId) out.field("Session", tab.sessionId);
+        if (tab.message) out.field("Dialog", truncate(tab.message, 120));
+        if (tab.url) out.field("URL", truncate(tab.url, 120));
+        if (tab.sessionId) {
+          const targetClient = tab.clientId && (result.clientCount ?? result.clients?.length ?? 0) > 1
+            ? ` --client ${commandArgument(tab.clientId, "CLIENT_ID")}` : "";
+          out.script(`qz session delete ${commandArgument(tab.sessionId, "SESSION_ID")}${targetClient}`);
+        }
+      }
     }
     if (result?.updateRequired) {
       out.line("Service upgrade required for browser pairing.", "waiting");

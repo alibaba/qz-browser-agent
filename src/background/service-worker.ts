@@ -48,6 +48,7 @@ import { createMcpConnectPage, assertMcpSettingsSender } from "./mcp/connect-pag
 import type { CliConnectionInput } from "../shared/mcp-connection.js";
 import { createMcpResourceRuntime } from "./mcp/resource-runtime.js";
 import { createMcpManagementRuntime } from "./mcp/management-runtime.js";
+import { createBrowserProbeCollector } from "./mcp/browser-probe.js";
 import { downloadMcpFile } from "./mcp/file-download.js";
 import {
   listSkills,
@@ -58,7 +59,9 @@ import {
 } from "./skills/runtime.js";
 import {
   createToolRuntime,
+  getDebuggerProbeSnapshot,
   getToolIdentity,
+  onDebuggerBlockedChanged,
   releaseRunCdp,
   releaseSessionCdp,
   releaseTabCdp,
@@ -378,8 +381,12 @@ const agentLlm = productRuntime.llm;
 dataConsent.whenAccepted.then(() => productRuntime.start()).catch(err => console.debug("[轻舟] product runtime start failed:", err instanceof Error ? err.message : err));
 const collectRunScriptToolArtifacts = createRunScriptArtifactCollector({ getToolIdentity });
 const releaseAgentRunResources = async ({ sessionId, runId, eventType }: { sessionId: string; runId: string; eventType?: string }) => {
-  try { return await releaseRunCdp(sessionId, runId); }
-  finally { if (eventType === "delete_session") await releaseSessionCdp(sessionId); }
+  if (eventType === "delete_session") {
+    try { await releaseSessionCdp(sessionId); }
+    finally { await releaseRunCdp(sessionId, runId); }
+    return;
+  }
+  return await releaseRunCdp(sessionId, runId);
 };
 const lifecycle = createLifecycleObservers([...productRuntime.observers, ...observerCapabilities.flat()], {
   onDiagnostic: diagnostic => console.debug("[轻舟] lifecycle observer:", diagnostic),
@@ -1081,10 +1088,20 @@ const runtimeMessageTransport = createRuntimeMessageTransport(backgroundApi);
 runtimeMessageTransport.register(chrome.runtime);
 
 subscribeSkillToolRegistry(broadcast);
+const collectBrowserProbe = createBrowserProbeCollector({
+  queryTabs: () => chrome.tabs.query({}),
+  listMetadata: sessionRepository.listMetadata,
+  runtimeEntries: sessionSupervisor.runtimeEntries,
+  isDriveBusy: mcpRuntime.drive.isBusy,
+  findTabOwner: tabId => sessionTabs.findOwner(tabId) || sessionTabs.findPendingOwner(tabId),
+  getDebuggerSnapshot: getDebuggerProbeSnapshot,
+});
+onDebuggerBlockedChanged(() => mcpBridge?.reportProbe());
 function getMcpBridge() {
   return mcpBridge ??= startQingzhouMcpBridge({
     dispatch: mcpTransport.dispatch,
     describe: mcpRuntime.describe,
+    probe: collectBrowserProbe,
     assertConsent: dataConsent.assertAccepted,
     onStatus: status => broadcast({ type: "mcp_connection_status_changed", status }),
     trace: llmTrace,

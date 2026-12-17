@@ -134,6 +134,7 @@ export function createSessionsFeature(options: SessionsOptions) {
   let sessionsListRenderInFlight = false;
   let sessionsListRenderPending = false;
   let sessionsListRenderPendingFreshState = false;
+  let sessionsListRenderPendingImmediate = false;
   let sessionsListLastRenderAt = 0;
   let sessionsListLastHtml = "";
   let sessionsListRefreshDueAt = 0;
@@ -200,7 +201,7 @@ function scheduleSessionsListRefresh({ immediate = false, delay = null }: Refres
     return;
   }
   if (immediate) {
-    renderSessionsListNow();
+    renderSessionsListNow({ immediate: true });
     return;
   }
   const elapsed = Date.now() - sessionsListLastRenderAt;
@@ -219,7 +220,7 @@ function scheduleSessionsListRefresh({ immediate = false, delay = null }: Refres
   }, waitMs);
 }
 
-async function renderSessionsListNow({ requestFreshState = false } = {}) {
+async function renderSessionsListNow({ requestFreshState = false, immediate = false } = {}) {
   if (!isActive()) return;
   syncSessionsViewModeUi();
   if (!isSessionListMode()) return;
@@ -231,6 +232,7 @@ async function renderSessionsListNow({ requestFreshState = false } = {}) {
   if (sessionsListRenderInFlight) {
     sessionsListRenderPending = true;
     sessionsListRenderPendingFreshState ||= Boolean(requestFreshState);
+    sessionsListRenderPendingImmediate ||= Boolean(immediate);
     return;
   }
   sessionsListRenderInFlight = true;
@@ -241,9 +243,12 @@ async function renderSessionsListNow({ requestFreshState = false } = {}) {
     sessionsListRenderInFlight = false;
     if (sessionsListRenderPending) {
       const pendingFreshState = sessionsListRenderPendingFreshState;
+      const pendingImmediate = sessionsListRenderPendingImmediate;
       sessionsListRenderPending = false;
       sessionsListRenderPendingFreshState = false;
-      if (pendingFreshState) renderSessionsListNow({ requestFreshState: true });
+      sessionsListRenderPendingImmediate = false;
+      if (pendingFreshState) renderSessionsListNow({ requestFreshState: true, immediate: pendingImmediate });
+      else if (pendingImmediate) renderSessionsListNow({ immediate: true });
       else scheduleSessionsListRefresh();
     }
   }
@@ -580,7 +585,10 @@ function requestSessionStatesForList(list: Session[], { force = false } = {}) {
     const id = normalizeSessionId(session?.id);
     if (!id) continue;
     const lastAt = sessionStateRequestedAt.get(id) || 0;
-    if (!force && now - lastAt < SESSION_STATE_REQUEST_INTERVAL_MS) continue;
+    if (!force) {
+      if (lastAt > 0 && !isSessionRuntimeRunning(getSessionRuntime(id))) continue;
+      if (now - lastAt < SESSION_STATE_REQUEST_INTERVAL_MS) continue;
+    }
     sessionStateRequestedAt.set(id, now);
     send({ type: "get_state", sessionId: id });
   }
@@ -1457,6 +1465,11 @@ function getSessionStatusClass(status: string) {
     if (parentId !== ROOT_SESSION_ID && !collapsedSessionIds.has(parentId)) expandedSessionIds.add(parentId);
   }
 
+  function invalidateState(sessionId: unknown) {
+    const id = normalizeSessionId(sessionId);
+    if (id) sessionStateRequestedAt.delete(id);
+  }
+
   function remove(sessionId: unknown) {
     const id = normalizeSessionId(sessionId);
     if (!id) return;
@@ -1474,6 +1487,7 @@ function getSessionStatusClass(status: string) {
     sessionsListRenderInFlight = false;
     sessionsListRenderPending = false;
     sessionsListRenderPendingFreshState = false;
+    sessionsListRenderPendingImmediate = false;
     sessionsListLastRenderAt = 0;
     sessionsListLastHtml = "";
     sessionsListRefreshDueAt = 0;
@@ -1507,6 +1521,7 @@ function getSessionStatusClass(status: string) {
     prepareRemovalLayer: prepareListRemovalLayer,
     handleImported: handleSessionImportedFromExport,
     markCreated,
+    invalidateState,
     remove,
     reset,
   };

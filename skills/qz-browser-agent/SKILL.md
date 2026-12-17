@@ -36,7 +36,7 @@ One tab belongs to one session at a time. `qz.listTabs()` lists this session's t
 
 `qz script --session ID [FILE|-] [--args JSON]` runs JavaScript orchestration outside web pages. Read a local file or `-` for stdin; `--args` passes a JSON value exposed as `args`. Use top-level `await` and `return`, starting with a short comment stating the script's purpose. Every `timeout` option is in seconds; a value outside a call's range fails instead of being clamped. The outer script survives page navigation and provides `qz`, `args`, `trace()`, and `console`, without `document`/`window`, Node.js, `fs`, `process`, `require`, or `import`. Awaited SDK calls return business values directly and throw on failure.
 
-Bind `const page = qz.tab(tabRef)` and use:
+Bind `const page = qz.tab(tabRef)` and use only the qz SDK methods below (it is not a Playwright Page; read `{url,title}` from `qz.openTab`/`qz.listTabs` or `page.evaluate(() => ({url:location.href,title:document.title}))`):
 
 | Purpose | SDK methods |
 | --- | --- |
@@ -152,7 +152,7 @@ stdout is JSON `{ok,result,trace}` on success and failure, with `context.qz_skil
 
 ## Finish
 
-Run `qz session cancel "$SID"` when the task is done. It ends the session and closes its created tabs (including while a script is running), while preserving pre-existing user tabs and tabs handed back to the user. To leave result pages open, pass their references with `--keep result --keep evidence`; all references are validated before stopping. Kept pages return to the user and the session still ends. Do not call `page.close()` after the session ends; further calls return `DRIVE_SESSION_ENDED`.
+Run `qz session cancel "$SID"` when the task is done. It ends the session and closes its created tabs (including while a script is running), while preserving pre-existing user tabs. Use `qz session delete "$SID"` to also delete the session record. To leave result pages open, pass their references with `--keep result --keep evidence`; all references are validated first. Kept pages return to the user and the session still ends. Do not call `page.close()` after the session ends; further calls return `DRIVE_SESSION_ENDED`.
 
-Ctrl-C (`SIGINT`) or `SIGTERM` cancels the current script while preserving its session and tabs; already-dispatched browser actions may still finish and are not undone. CLI process exit does not close task tabs; ~30 minutes of inactivity triggers cleanup while the extension runtime is running. Always run `qz session cancel` for task cleanup. The side panel for a drive session is view-only. Use the qz SDK for page content and the shell for local files.
+Ctrl-C (`SIGINT`) or `SIGTERM` cancels the current script while preserving its session and tabs; already-dispatched browser actions may still finish and are not undone. CLI process exit does not close task tabs; ~30 minutes of inactivity triggers cleanup while the extension runtime is running. Always run `qz session cancel` or `qz session delete` for task cleanup. The side panel for a drive session is view-only. Use the qz SDK for page content and the shell for local files.
 <!-- qz-drive-guide:end -->

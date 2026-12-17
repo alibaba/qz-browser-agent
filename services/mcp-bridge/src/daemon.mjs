@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { closeSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, truncate, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,54 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PROTOCOL_VERSION, QzError, SERVICE_NAME, readHealth } from "./client.mjs";
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)));
+export const DEFAULT_MAX_LOG_BYTES = 2 * 1024 * 1024;
+
+function resolveMaxLogBytes(options = {}) {
+  const parsed = Number(options.maxLogBytes ?? process.env.QZ_MAX_LOG_BYTES);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.max(4096, Math.floor(parsed)) : DEFAULT_MAX_LOG_BYTES;
+}
+
+export function readDaemonLogStats(logPath, options = {}) {
+  const maxBytes = resolveMaxLogBytes(options);
+  const sizeOf = target => {
+    try { return statSync(target).size; } catch { return 0; }
+  };
+  return {
+    bytes: logPath ? sizeOf(logPath) : 0,
+    rotatedBytes: logPath ? sizeOf(`${logPath}.1`) : 0,
+    maxBytes,
+    rotations: Math.max(0, Math.floor(Number(options.rotations) || 0)),
+  };
+}
+
+/** Bound O_APPEND daemon stderr logs to <= 2 * maxBytes by copying tail bytes to .log.1 and truncating in place. */
+export async function rotateDaemonLog(logPath, options = {}) {
+  const maxBytes = resolveMaxLogBytes(options);
+  if (!logPath) return { bytes: 0, rotatedBytes: 0, maxBytes, rotated: false };
+  const current = await stat(logPath).catch(error => (error.code === "ENOENT" ? null : Promise.reject(error)));
+  if (!current || current.size <= maxBytes) {
+    const previous = await stat(`${logPath}.1`).catch(() => null);
+    return { bytes: current?.size || 0, rotatedBytes: previous?.size || 0, maxBytes, rotated: false };
+  }
+  const buffer = Buffer.allocUnsafe(maxBytes);
+  const handle = await open(logPath, "r");
+  let bytesRead = 0;
+  try {
+    ({ bytesRead } = await handle.read(buffer, 0, maxBytes, Math.max(0, current.size - maxBytes)));
+  } finally {
+    await handle.close();
+  }
+  const rotatedPath = `${logPath}.1`;
+  const temporary = `${rotatedPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, buffer.subarray(0, bytesRead), { mode: 0o600 });
+    await rename(temporary, rotatedPath);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  await truncate(logPath, 0);
+  return { bytes: 0, rotatedBytes: bytesRead, maxBytes, rotated: true };
+}
 
 export function buildIdentity(directory = packageDir) {
   const metadata = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
@@ -250,6 +298,7 @@ async function ensureDaemonLocked(paths, options) {
     const instanceId = randomUUID();
     let child;
     try {
+      await rotateDaemonLog(paths.log, options).catch(() => {});
       const log = openSync(paths.log, "a", 0o600);
       try {
         options.signal?.throwIfAborted();
@@ -313,7 +362,7 @@ export async function stopDaemon(options = {}) {
 }
 
 // Only daemon-owned runtime names participate; pairing registries and unrelated files stay intact.
-const runtimeName = /^([a-f\d]{24})(?:\.json(?:\.[a-f\d-]{36}\.tmp)?|\.log|\.lock(?:\.[a-f\d-]{36}\.pending)?)$/;
+const runtimeName = /^([a-f\d]{24})(?:\.json(?:\.[a-f\d-]{36}\.tmp)?|\.log(?:\.1(?:\.[a-f\d-]{36}\.tmp)?)?|\.lock(?:\.[a-f\d-]{36}\.pending)?)$/;
 const sameInstance = (left, right) => ["service", "scopeId", "instanceId", "processId", "endpoint"].every(key => left?.[key] === right?.[key]);
 const missing = error => { if (error.code !== "ENOENT") throw error; return null; };
 
@@ -395,24 +444,41 @@ export async function cleanupDaemons(options = {}) {
   return result;
 }
 
-export async function startManagedBridge({ stateFile, scopeId, buildId = "", instanceId = randomUUID(), port = 18765, startBridge } = {}) {
+export async function startManagedBridge({ stateFile, logFile, maxLogBytes, logRotateIntervalMs = 15000, scopeId, buildId = "", instanceId = randomUUID(), port = 18765, startBridge } = {}) {
   const start = startBridge || (await import("./server.mjs")).startBridge;
   const registryPath = stateFile.replace(/\.json$/, "") + ".browsers.json";
+  const logPath = logFile ?? stateFile.replace(/\.json$/, ".log");
+  let rotations = 0;
+  const checkLog = async () => {
+    if (!logPath) return;
+    const rotated = await rotateDaemonLog(logPath, { maxLogBytes }).catch(() => null);
+    if (rotated?.rotated) rotations += 1;
+  };
+  await checkLog();
+  const logStats = logPath ? () => readDaemonLogStats(logPath, { maxLogBytes, rotations }) : undefined;
   const namespace = pidNamespace();
   const identity = { scopeId, instanceId, buildId, ...(namespace ? { pidNamespace: namespace } : {}) };
   let running;
-  try { running = await start({ port, ...identity, registryPath }); }
+  try { running = await start({ port, ...identity, registryPath, ...(logStats ? { logStats } : {}) }); }
   catch (error) {
     if (error.code !== "EADDRINUSE" || !port) throw error;
-    running = await start({ port: 0, ...identity, registryPath });
+    running = await start({ port: 0, ...identity, registryPath, ...(logStats ? { logStats } : {}) });
   }
   const record = { service: SERVICE_NAME, protocolVersion: PROTOCOL_VERSION, endpoint: running.endpoint,
     processId: process.pid, ...identity };
   try { await atomicJson(stateFile, record); }
   catch (error) { await running.close(); throw error; }
+  let rotating = false;
+  const logTimer = logPath && logRotateIntervalMs > 0 ? setInterval(() => {
+    if (rotating) return;
+    rotating = true;
+    void checkLog().finally(() => { rotating = false; });
+  }, Math.max(100, logRotateIntervalMs)) : null;
+  logTimer?.unref?.();
   let closing;
   return { ...running, record, close() {
     return closing ||= (async () => {
+      if (logTimer) clearInterval(logTimer);
       await running.close();
       if ((await readJson(stateFile))?.instanceId === instanceId) await rm(stateFile, { force: true });
     })();

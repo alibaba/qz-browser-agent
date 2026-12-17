@@ -55,6 +55,7 @@ export async function clearSessionResourceArtifacts(sessionId = "") {
   if (!cleanSessionId) return {};
   return enqueueResourceLedgerWrite(async () => {
     const ledger = await readResourceLedger();
+    if (!Object.hasOwn(ledger, cleanSessionId)) return ledger;
     delete ledger[cleanSessionId];
     await writeResourceLedger(ledger);
     return ledger;

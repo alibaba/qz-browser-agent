@@ -32,11 +32,76 @@ export class BridgeError extends Error {
   }
 }
 
+const nonNegativeInt = value => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
+
+function normalizeClientProbe(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const blockedTabs = (Array.isArray(raw.blockedTabs) ? raw.blockedTabs : [])
+    .filter(entry => entry && typeof entry === "object" && Number.isInteger(entry.tabId) && entry.tabId > 0)
+    .slice(0, 50)
+    .map(entry => {
+      const reason = entry.reason === "main_thread_blocked" ? "main_thread_blocked" : "javascript_dialog";
+      const blockedAt = Number.isFinite(Number(entry.blockedAt)) && Number(entry.blockedAt) > 0
+        ? Number(entry.blockedAt) : Date.now();
+      return {
+        tabId: entry.tabId,
+        sessionId: typeof entry.sessionId === "string" ? entry.sessionId.slice(0, 200) : "",
+        reason,
+        ...(typeof entry.dialogType === "string" && entry.dialogType ? { dialogType: entry.dialogType.slice(0, 40) } : {}),
+        ...(typeof entry.message === "string" && entry.message ? { message: entry.message.slice(0, 500) } : {}),
+        ...(typeof entry.url === "string" && entry.url ? { url: entry.url.slice(0, 500) } : {}),
+        blockedAt,
+        blockedSeconds: rounded(Math.max(0, (Date.now() - blockedAt) / 1000)),
+      };
+    });
+  return {
+    reportedAt: Number.isFinite(Number(raw.reportedAt)) && Number(raw.reportedAt) > 0 ? Number(raw.reportedAt) : Date.now(),
+    openTabs: nonNegativeInt(raw.openTabs),
+    ownedTabs: nonNegativeInt(raw.ownedTabs),
+    debuggerAttachedTabs: nonNegativeInt(raw.debuggerAttachedTabs),
+    activeDriveSessions: nonNegativeInt(raw.activeDriveSessions),
+    totalDriveSessions: nonNegativeInt(raw.totalDriveSessions),
+    activeTasks: nonNegativeInt(raw.activeTasks),
+    waitingUserTasks: nonNegativeInt(raw.waitingUserTasks),
+    blockedTabCount: blockedTabs.length,
+    blockedTabs,
+  };
+}
+
+function presentClientProbe(probe, clientId = "") {
+  if (!probe) return null;
+  const nowMs = Date.now();
+  const blockedTabs = probe.blockedTabs.map(entry => ({
+    ...(clientId ? { clientId } : {}),
+    ...entry,
+    blockedSeconds: rounded(Math.max(0, (nowMs - entry.blockedAt) / 1000)),
+  }));
+  return { ...probe, blockedTabCount: blockedTabs.length, blockedTabs };
+}
+
+function summarizeRequest(request, current) {
+  const params = request.params && typeof request.params === "object" ? request.params : {};
+  const sessionId = typeof params.sessionId === "string" && params.sessionId
+    ? params.sessionId
+    : typeof params.arguments?.sessionId === "string" ? params.arguments.sessionId : "";
+  const toolName = request.method === "execute_tool" && typeof params.name === "string" ? params.name : "";
+  return {
+    requestId: request.id,
+    clientId: request.clientId,
+    method: request.method,
+    ...(toolName ? { toolName } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ageSeconds: rounded(Math.max(0, current - (request.startedAt || request.queuedAt || current))),
+    timeoutSeconds: rounded(request.timeoutMs / 1000),
+  };
+}
+
 export class BridgeState {
-  constructor({ endpoint = "http://127.0.0.1:18765", requestTimeoutSeconds = 180, connectWaitMs = 2000, instanceId = randomUUID(), registry = new BrowserRegistry() } = {}) {
+  constructor({ endpoint = "http://127.0.0.1:18765", requestTimeoutSeconds = 180, connectWaitMs = 2000, instanceId = randomUUID(), registry = new BrowserRegistry(), logStats = null } = {}) {
     this.endpoint = endpoint;
     this.instanceId = instanceId;
     this.registry = registry;
+    this.logStats = typeof logStats === "function" ? logStats : null;
     this.registration = Promise.resolve();
     this.requestTimeoutSeconds = Math.max(1, requestTimeoutSeconds);
     this.connectWaitMs = connectWaitMs;
@@ -55,23 +120,78 @@ export class BridgeState {
   }
 
   status() {
-    const clients = this.liveClients().map(client => ({
+    const current = now();
+    const live = this.liveClients();
+    const clients = live.map(client => ({
       clientId: client.id,
       lastSeenAt: client.lastSeenAt,
-      ageSeconds: rounded(now() - client.lastSeenAt),
+      ageSeconds: rounded(current - client.lastSeenAt),
       extensionId: client.extensionId || "",
       name: client.name || "",
       capabilities: client.capabilities || {},
       paired: Boolean(client.connectionId),
+      ...(client.probe ? { probe: presentClientProbe(client.probe) } : {}),
     })).sort((a, b) => a.clientId.localeCompare(b.clientId));
-    const connecting = [...this.clients.values()].filter(client => client.reconnectUntil > now()).map(client => ({
-      clientId: client.id, name: client.name, retryAfterMs: Math.ceil((client.reconnectUntil - now()) * 1000),
+    const connecting = [...this.clients.values()].filter(client => client.reconnectUntil > current).map(client => ({
+      clientId: client.id, name: client.name, retryAfterMs: Math.ceil((client.reconnectUntil - current) * 1000),
     }));
+    let oldestPendingSeconds = 0;
+    for (const request of this.pending.values()) {
+      oldestPendingSeconds = Math.max(oldestPendingSeconds, rounded(Math.max(0, current - (request.queuedAt || current))));
+    }
+    let oldestInflightSeconds = 0;
+    for (const request of this.inflight.values()) {
+      oldestInflightSeconds = Math.max(oldestInflightSeconds, rounded(Math.max(0, current - (request.startedAt || request.queuedAt || current))));
+    }
+    const activeRequests = [...this.inflight.values()]
+      .sort((a, b) => (a.startedAt || a.queuedAt || 0) - (b.startedAt || b.queuedAt || 0))
+      .slice(0, 20)
+      .map(request => summarizeRequest(request, current));
+    let openTabs = 0, ownedTabs = 0, debuggerAttachedTabs = 0, activeDriveSessions = 0, totalDriveSessions = 0, activeTasks = 0, waitingUserTasks = 0;
+    const blockedTabs = [];
+    for (const client of live) {
+      if (!client.probe) continue;
+      const presented = presentClientProbe(client.probe, client.id);
+      openTabs += presented.openTabs;
+      ownedTabs += presented.ownedTabs;
+      debuggerAttachedTabs += presented.debuggerAttachedTabs;
+      activeDriveSessions += presented.activeDriveSessions;
+      totalDriveSessions += presented.totalDriveSessions;
+      activeTasks += presented.activeTasks;
+      waitingUserTasks += presented.waitingUserTasks;
+      blockedTabs.push(...presented.blockedTabs);
+    }
+    blockedTabs.sort((a, b) => b.blockedSeconds - a.blockedSeconds || a.tabId - b.tabId);
+    const reasons = [];
+    if (!clients.length) reasons.push("browser_disconnected");
+    if (this.pending.size > 0 && oldestPendingSeconds >= 10) reasons.push("poll_stalled");
+    for (const entry of blockedTabs) {
+      if (!reasons.includes(entry.reason)) reasons.push(entry.reason);
+    }
+    const log = this.logStats ? this.logStats() : null;
+    const probe = {
+      healthy: clients.length > 0 && reasons.length === 0,
+      reasons,
+      oldestPendingSeconds,
+      oldestInflightSeconds,
+      activeRequests,
+      openTabs,
+      ownedTabs,
+      debuggerAttachedTabs,
+      activeDriveSessions,
+      totalDriveSessions,
+      activeTasks,
+      waitingUserTasks,
+      blockedTabCount: blockedTabs.length,
+      blockedTabs,
+      ...(log ? { log } : {}),
+    };
     return {
       endpoint: this.endpoint, protocolVersion: PROTOCOL_VERSION, connected: clients.length > 0,
       clientCount: clients.length, clients, browsers: this.registry.list().map(entry => ({ ...entry, online: clients.some(client => client.clientId === entry.clientId) })), pending: this.pending.size, inflight: this.inflight.size,
       ...(connecting.length ? { connecting } : {}),
-      uptimeSeconds: rounded(now() - this.startedAt),
+      probe,
+      uptimeSeconds: rounded(current - this.startedAt),
     };
   }
 
@@ -177,12 +297,26 @@ export class BridgeState {
   }
 
   touchClient(info, client, timeoutMs) {
+    const probe = normalizeClientProbe(client.probe);
     Object.assign(info, { lastSeenAt: now(), extensionId: client.extensionId || info.extensionId,
       capabilities: client.capabilities || info.capabilities,
+      ...(probe ? { probe } : {}),
       pollLeaseSeconds: (bounded(timeoutMs, 30000, 100, 60000)
         + bounded(client.pollIntervalMs ?? 750, 750, 100, 60000)) / 1000 + 15 });
     this.clients.set(info.id, info);
     this.events.emit("change");
+  }
+
+  reportProbe(input = {}) {
+    this.closed.signal.throwIfAborted();
+    const clientPayload = input?.client && typeof input.client === "object" && !Array.isArray(input.client) ? input.client : input;
+    if (clientPayload?.pairingVersion !== 1) throw pairingError("BRIDGE_PAIRING_REQUIRED", "Update qz to use the supported pairing protocol.");
+    const info = this.authenticatedClient(clientPayload);
+    info.lastSeenAt = now();
+    const probe = normalizeClientProbe(input?.probe);
+    if (probe) info.probe = probe;
+    this.events.emit("change");
+    return { ok: true, clientId: info.id, instanceId: this.instanceId };
   }
 
   signal(signal) {
@@ -254,6 +388,7 @@ export class BridgeState {
           if (requests.length >= limit) break;
           if (request.client !== info) continue;
           this.pending.delete(id);
+          request.startedAt = now();
           this.inflight.set(id, request);
           requests.push({ id, method: request.method, params: request.params, timeoutMs: request.timeoutMs });
         }
@@ -304,7 +439,7 @@ export class BridgeState {
       const timer = setTimeout(() => finish(new BridgeError("BRIDGE_REQUEST_TIMEOUT",
         `Request timed out after ${seconds}s: ${method}. A started operation may still be running; check its state before retrying.`)), seconds * 1000);
       activeSignal.addEventListener("abort", aborted, { once: true });
-      this.pending.set(id, { id, method, params, clientId: target, client, timeoutMs: seconds * 1000, finish });
+      this.pending.set(id, { id, method, params, clientId: target, client, timeoutMs: seconds * 1000, queuedAt: now(), startedAt: 0, finish });
       this.events.emit("change");
     });
   }

@@ -124,6 +124,7 @@ JSON-mode input notices appear on stderr.
 qz send TASK_ID "Add deployment constraints to the comparison." --client CLIENT_UUID --json
 qz send TASK_ID "Focus on single-machine analytics." --steer --client CLIENT_UUID --json
 qz cancel TASK_ID --client CLIENT_UUID --json
+qz delete TASK_ID --client CLIENT_UUID --json
 ```
 
 `send` continues the existing task; a busy task queues a follow-up. `--steer`
@@ -135,7 +136,7 @@ remaining execution ends and the queues are empty.
 `--stream` also shows responses from the submitted message onward, including later runs.
 If that wait expires, execute the returned `watch` command using the same `TASK_ID` and
 browser UUID; keep `--timeout 30` when using a bounded shell call.
-`cancel` stops the task. Use it when the user asks to stop, not as timeout recovery.
+`cancel` stops the task and closes its created tabs while retaining its conversation history; `delete` also removes the task record (add `--keep TAB_REF` to keep selected pages). Use them when the user asks to stop or delete, not as timeout recovery.
 `stop` disconnects the shared local service
 and all its clients; ordinary task completion needs no service shutdown.
 

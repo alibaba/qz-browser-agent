@@ -94,20 +94,38 @@ test("send accepts short follow-up text, stdin, and task observation options", (
   for (const args of [["create", "hello", "--steer"], ["watch", "task-1", "--steer"], ["send", "task-1", "hello", "--steer=false"]]) rejects(args);
 });
 
-test("session cancellation accepts repeatable explicit tab references", () => {
+test("session cancellation and deletion accept repeatable explicit tab references", () => {
   const parsed = parseCommand(["session", "cancel", "drive", "--keep", " result ", "--keep=evidence", "--keep", "42"]);
   assert.deepEqual(parsed.options.keep, ["result", "evidence", "42"]);
   assert.deepEqual(resourceRequest(parsed), {
     name: "qingzhou_stop_session", args: { sessionId: "drive", keepTabRefs: ["result", "evidence", "42"] },
   });
+  const deletedSession = parseCommand(["session", "delete", "drive", "--keep", " result ", "--keep", "42"]);
+  assert.equal(deletedSession.action, "delete");
+  assert.deepEqual(deletedSession.options.keep, ["result", "42"]);
+  assert.deepEqual(resourceRequest(deletedSession), {
+    name: "qingzhou_delete_session", args: { sessionId: "drive", keepTabRefs: ["result", "42"] },
+  });
   assert.equal(Object.hasOwn(resourceRequest(parseCommand(["session", "cancel", "drive"])).args, "keepTabRefs"), false);
+  assert.equal(Object.hasOwn(resourceRequest(parseCommand(["session", "delete", "drive"])).args, "keepTabRefs"), false);
+  const deletedTask = parseCommand(["delete", "task-1", "--keep", " result ", "--keep=42"]);
+  assert.equal(deletedTask.command, "tasks");
+  assert.equal(deletedTask.action, "delete");
+  assert.equal(deletedTask.id, "task-1");
+  assert.deepEqual(deletedTask.options.keep, ["result", "42"]);
   for (const args of [["session", "cancel", "drive", "--keep"], ["session", "cancel", "drive", "--keep="],
     ["session", "cancel", "drive", "--keep", "result", "--keep", " "],
+    ["session", "delete"], ["session", "delete", "drive", "extra"], ["session", "delete", "drive", "--keep"],
+    ["session", "delete", "drive", "--keep", " "], ["delete"], ["delete", " "], ["delete", "one", "two"],
+    ["delete", "task-1", "--keep"], ["delete", "task-1", "--keep="], ["delete", "task-1", "--stream"],
     ["session", "show", "drive", "--keep", "result"], ["session", "list", "--keep", "result"],
     ["session", "create", "--title", "Task", "--keep", "result"], ["cancel", "drive", "--keep", "result"]]) rejects(args);
-  assert.doesNotThrow(() => validateMcpToolInput("qingzhou_stop_session", { sessionId: "drive", keepTabRefs: [42, "result"] }));
-  assert.doesNotThrow(() => validateMcpToolInput("qingzhou_stop_session", { sessionId: "drive", keepTabs: true }));
-  assert.throws(() => validateMcpToolInput("qingzhou_stop_session", { sessionId: "drive", keepTabRefs: [true] }));
+  for (const toolName of ["qingzhou_stop_session", "qingzhou_delete_session"]) {
+    assert.doesNotThrow(() => validateMcpToolInput(toolName, { sessionId: "drive", keepTabRefs: [42, "result"] }));
+    assert.doesNotThrow(() => validateMcpToolInput(toolName, { sessionId: "drive", keepTabs: true }));
+    assert.throws(() => validateMcpToolInput(toolName, { sessionId: "drive", keepTabRefs: [true] }));
+  }
+  assert.equal(TOOL_CATALOG.some(tool => tool.name === "qingzhou_abort_session"), false);
 });
 
 test("task commands normalize to the existing task operations", () => {
@@ -115,7 +133,7 @@ test("task commands normalize to the existing task operations", () => {
     command: "tasks", action: "create", id: undefined, options: { title: "Research", prompt: "Compare two laptops" }, timeoutSeconds: 180, waitTimeoutSeconds: null,
   });
   assert.equal(parseCommand(["tasks"]).action, "list");
-  for (const [command, action] of [["show", "get"], ["cancel", "stop"]]) {
+  for (const [command, action] of [["show", "get"], ["cancel", "stop"], ["delete", "delete"]]) {
     const result = parseCommand([command, "task-1"]);
     assert.equal(result.command, "tasks");
     assert.equal(result.action, action);
@@ -298,7 +316,13 @@ test("every declared CLI resource route maps to an advertised MCP schema", () =>
       export: ["export", "research", "--filename", "research.zip"] },
     settings: { get: ["get", "model"], set: ["set", "vision", "true"] },
     automations: { list: ["--limit", "5"], run: ["run", "daily"] },
-    session: { create: ["create", "--title", "Inspect page"], list: ["list"], show: ["show", "drive"], cancel: ["cancel", "drive", "--keep", "result"] },
+    session: {
+      create: ["create", "--title", "Inspect page"],
+      list: ["list"],
+      show: ["show", "drive"],
+      cancel: ["cancel", "drive", "--keep", "result"],
+      delete: ["delete", "drive", "--keep", "result"],
+    },
   };
   const advertised = new Set(TOOL_CATALOG.map(tool => tool.name));
   for (const [command, definition] of Object.entries(COMMANDS)) {

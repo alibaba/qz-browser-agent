@@ -132,3 +132,95 @@ test("exact-value memo rejects middle-byte changes, evicts at its bound, and rel
   save.clear();
   assert.deepEqual(save.memoStats(), { entries: 0, chars: 0 });
 });
+
+test("deferred sweep settles on repository.flush() and per-deletion tokens preserve same-ID recreated pins", async t => {
+  const f = setup(t);
+  const orphanImage = "data:image/png;base64,BBBB";
+  await f.repository.createMetadata({ id: "reborn", title: "Original" });
+  await f.repository.writeRecord("reborn", createSessionRecord([message(orphanImage)], []));
+  const orphanRefs = [...f.assets.stores.get("history_images").rows.keys()];
+  assert.equal(orphanRefs.length, 1);
+
+  await f.repository.deleteSession("reborn", { deferImageSweep: true });
+  await f.repository.createMetadata({ id: "reborn", title: "Recreated" });
+  assert.equal(f.repository.isWriteBlocked("reborn"), false);
+  const prepared = await f.repository.prepareConversation("reborn", [message(image)], lease("reborn"));
+  await f.repository.flush();
+  assert.equal(await getHistoryImage(orphanRefs[0]), null, "flush awaits the scheduled deferred sweep");
+
+  await f.repository.writeActiveConversation("reborn", prepared, lease("reborn"));
+  assert.equal(
+    (await f.repository.readActiveConversation("reborn")).entries[0].message.content[0].image_url.url,
+    image,
+    "earlier deletion cleanup must not clear pins prepared by a recreated session with the same ID",
+  );
+});
+
+test("strict delete serializes legacy runtime cleanup and hydrateListSummaries skips retired sessions", async t => {
+  const { LEGACY_SESSION_RUNTIME_KEY } = await import("../../src/background/session/repository.js");
+  const f = setup(t);
+  await f.repository.createMetadata({ id: "retired-drive", source: "external-drive" });
+  await f.repository.updateMetadata("retired-drive", record => ({ ...record, driveRetentionPending: true }));
+  await f.storage.set({
+    [LEGACY_SESSION_RUNTIME_KEY]: {
+      "strict-a": { status: "idle" },
+      "strict-b": { status: "idle" },
+      keeper: { status: "running" },
+    },
+  });
+  await Promise.all([
+    f.repository.deleteSession("strict-a", { strict: true, deferImageSweep: true }),
+    f.repository.deleteSession("strict-b", { strict: true, deferImageSweep: true }),
+  ]);
+  await f.repository.flush();
+  const legacy = (await f.storage.get(LEGACY_SESSION_RUNTIME_KEY))[LEGACY_SESSION_RUNTIME_KEY];
+  assert.deepEqual(legacy, { keeper: { status: "running" } });
+  const hydrated = await f.repository.hydrateListSummaries(async () => {
+    assert.fail("retired driveRetentionPending sessions must be skipped during hydration");
+  });
+  assert.deepEqual(hydrated, { sessions: [], hydrated: 0, changed: false });
+});
+
+test("settled deletion tombstones evict FIFO at the bound while protecting in-flight deletions", async t => {
+  const assets = installImageAssetsFixture();
+  t.after(() => assets.dispose());
+  const base = createMemoryStorage();
+  let unblockRemove;
+  const gate = new Promise(resolve => { unblockRemove = resolve; });
+  let blockFirstRecordRemove = true;
+  const storage = {
+    ...base,
+    async remove(keys) {
+      const list = [keys].flat();
+      if (blockFirstRecordRemove && list.includes("_session_inflight")) {
+        blockFirstRecordRemove = false;
+        await gate;
+      }
+      return base.remove(keys);
+    },
+  };
+  const repository = createSessionRepository({ storage, maxDeletedTombstones: 2 });
+
+  const inflight = repository.deleteSession("inflight", { deferImageSweep: true });
+  await tick();
+  await repository.deleteSession("settled-1", { deferImageSweep: true });
+  await repository.deleteSession("settled-2", { deferImageSweep: true });
+  await repository.deleteSession("settled-3", { deferImageSweep: true });
+
+  assert.equal(repository.isWriteBlocked("inflight"), true, "in-flight deletion must never be evicted");
+  assert.equal(repository.isWriteBlocked("settled-1"), false, "oldest settled tombstone is evicted once above limit");
+  assert.equal(repository.isWriteBlocked("settled-2"), false, "active deletion occupies one slot until it settles");
+  assert.equal(repository.isWriteBlocked("settled-3"), true, "newest settled tombstone remains active");
+
+  unblockRemove();
+  await inflight;
+  await repository.flush();
+  assert.equal(repository.isWriteBlocked("inflight"), true);
+  assert.equal(repository.isWriteBlocked("settled-3"), true);
+
+  await repository.deleteSession("settled-4", { deferImageSweep: true });
+  await repository.flush();
+  assert.equal(repository.isWriteBlocked("inflight"), false, "once settled, oldest tombstone evicts normally");
+  assert.equal(repository.isWriteBlocked("settled-3"), true);
+  assert.equal(repository.isWriteBlocked("settled-4"), true);
+});

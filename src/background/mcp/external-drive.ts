@@ -490,9 +490,9 @@ export function createExternalDriveCoordinator({
       const runtime = getRuntime?.(sessionId);
       if (runtime?.status === "aborted") {
         ended.add(sessionId);
-        if (![runtime.ownedTabIds, runtime.createdTabIds, runtime.driveHandoffTabIds].some(ids => Array.isArray(ids) && ids.length)) return;
+        if (![runtime.ownedTabIds, runtime.createdTabIds, runtime.popupTabIds, runtime.driveHandoffTabIds].some(ids => Array.isArray(ids) && ids.length)) return;
         void Promise.resolve(stop?.(sessionId, { source: "drive_recovery", cascade: false,
-          keepTabs: runtime.driveKeepTabs === true }))
+          keepTabs: runtime.driveKeepTabs === true, respectHandoff: runtime.driveRespectHandoff !== false }))
           .catch(error => console.warn("[轻舟] stopped drive cleanup failed:", error));
         return;
       }

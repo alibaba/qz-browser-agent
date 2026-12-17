@@ -1,6 +1,6 @@
 {
   "name": "qz-browser-agent",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Local browser tools and MCP access for the qz extension",
   "type": "module",
   "engines": { "node": ">=22" },

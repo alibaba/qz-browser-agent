@@ -74,7 +74,7 @@ for (const mode of ["chat", "chatStream"]) {
       assert.equal(response.content, provider === "deepseek" ? content : "answer");
       assert.equal(response._thinking, provider === "deepseek" ? undefined : "reasoning");
     }
-    assert.equal(requests[0].url, "https://opencode.ai/zen/go/v1/chat/completions");
+    assert.equal(requests[0].url, "https://opencode.ai/inference/go/openai/v1/chat/completions");
     assert.equal(requests[0].headers.get("x-opencode-session"), "policy-session");
     assert.equal(requests[0].headers.get("user-agent"), "qz-agent/1.0.0");
     assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-key");

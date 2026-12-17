@@ -201,11 +201,11 @@ export function createSessionRuntimeState({
     return next;
   }
 
-  function remove(sessionId: string) {
+  function remove(sessionId: string, { persist = true } = {}) {
     const id = normalizeSessionId(sessionId);
     activeTools.delete(id);
     supervisor.deleteRuntime(id);
-    repository.deleteRuntime(id).catch(error => logger?.warn?.("[轻舟] remove session runtime failed:", error));
+    if (persist) repository.deleteRuntime(id).catch(error => logger?.warn?.("[轻舟] remove session runtime failed:", error));
     scheduleTabGroupSync(id);
   }
 

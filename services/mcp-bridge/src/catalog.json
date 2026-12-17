@@ -120,21 +120,6 @@
     }
   },
   {
-    "name": "qingzhou_abort_session",
-    "description": "中止轻舟会话当前运行；语义化 abort 封装，底层调用扩展端 stop_session。",
-    "inputSchema": {
-      "properties": {
-        "sessionId": {"title": "Sessionid", "type": "string"},
-        "cascade": {"default": true, "title": "Cascade", "type": "boolean"},
-        "timeoutSeconds": {"anyOf": [{"type": "number"}, {"type": "null"}], "default": null, "title": "Timeoutseconds"},
-        "clientId": {"default": "", "title": "Clientid", "type": "string", "description": "Browser name or UUID. Required when multiple browsers are online. Offline or unknown selections never fall back to another browser."}
-      },
-      "required": ["sessionId"],
-      "title": "qingzhou_abort_sessionArguments",
-      "type": "object"
-    }
-  },
-  {
     "name": "qingzhou_get_user_input",
     "description": "Read a task's pending question, full form fields and option values, or consent notice. Returns waitId, kind, actions, instructions, and responseTemplate for qingzhou_respond_to_user_input. Fill template placeholders with the user's answers. Native Chrome permissions return requiresUserAction and side-panel instructions. Task snapshots also include this input.",
     "inputSchema": {
@@ -202,7 +187,7 @@
   },
   {
     "name": "qingzhou_cancel_wait",
-    "description": "Decline the pending request identified by sessionId and waitId from the current input. The agent can continue after the rejection. Use qingzhou_abort_session to stop the whole task.",
+    "description": "Decline the pending request identified by sessionId and waitId from the current input. The agent can continue after the rejection. Use qingzhou_stop_session to stop the whole task.",
     "inputSchema": {
       "properties": {
         "sessionId": {"title": "Sessionid", "type": "string"},
@@ -266,7 +251,7 @@
   },
   {
     "name": "qingzhou_stop_session",
-    "description": "结束任务或直驱会话。直驱会话结束后不可再执行工具，也无需再调用 close_tab；默认自动关闭该会话创建的标签页，并保留用户原有或已交回给用户的标签页。keepTabRefs 指定要交还用户的会话标签，keepTabs:true 保留全部标签页。End a task or direct-drive session, closing its created tabs by default while preserving user tabs. Pass keepTabRefs to return selected session tabs to the user, or keepTabs:true to retain all tabs.",
+    "description": "结束任务或直驱会话。直驱会话结束后不可再执行工具，也无需再调用 close_tab；默认自动关闭该会话创建的标签页，并保留用户原有标签页。keepTabRefs 指定要交还用户的会话标签，keepTabs:true 保留全部标签页。End a task or direct-drive session, closing its created tabs by default while preserving user tabs. Pass keepTabRefs to return selected session tabs to the user, or keepTabs:true to retain all tabs.",
     "inputSchema": {
       "properties": {
         "sessionId": {"title": "Sessionid", "type": "string"},
@@ -278,6 +263,22 @@
       },
       "required": ["sessionId"],
       "title": "qingzhou_stop_sessionArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "qingzhou_delete_session",
+    "description": "删除任务或直驱会话及其历史记录，默认自动关闭该会话创建的标签页并保留用户原有标签页。keepTabRefs 指定要交还用户的会话标签，keepTabs:true 保留全部标签页。Delete a task or direct-drive session and its stored history, closing its created tabs by default while preserving user tabs. Pass keepTabRefs to return selected session tabs to the user, or keepTabs:true to retain all tabs.",
+    "inputSchema": {
+      "properties": {
+        "sessionId": {"title": "Sessionid", "type": "string"},
+        "keepTabs": {"title": "Keeptabs", "type": "boolean"},
+        "keepTabRefs": {"type": "array", "items": {"anyOf": [{"type": "integer"}, {"type": "string"}]}, "description": "Session tabRef values to keep after deleting the session. Validated before deleting."},
+        "timeoutSeconds": {"anyOf": [{"type": "number"}, {"type": "null"}], "default": null, "title": "Timeoutseconds"},
+        "clientId": {"default": "", "title": "Clientid", "type": "string", "description": "Browser name or UUID. Required when multiple browsers are online. Offline or unknown selections never fall back to another browser."}
+      },
+      "required": ["sessionId"],
+      "title": "qingzhou_delete_sessionArguments",
       "type": "object"
     }
   },

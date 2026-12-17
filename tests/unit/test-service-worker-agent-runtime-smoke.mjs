@@ -791,10 +791,8 @@ try {
     }
     await waitFor(() => storageData[`_session_runtime_${drive.sessionId}`]?.driveHandoffTabIds?.length === 2);
     await driveCall("stop_session", { sessionId: drive.sessionId });
-    assert.equal(state.tabs.some(tab => tab.id === handoffTabs.idle), false,
-      "normal debugger release keeps a task-created tab eligible for task cleanup");
-    for (const name of ["canceled", "activated"]) assert.ok(state.tabs.some(tab => tab.id === handoffTabs[name]),
-      "a tab handed back to the user survives task cancellation");
+    for (const name of ["idle", "canceled", "activated"]) assert.equal(state.tabs.some(tab => tab.id === handoffTabs[name]), false,
+      "explicit session cancel closes every tab opened by the session by default");
     assert.deepEqual(storageData[`_session_runtime_${sessionId}`]?.driveHandoffTabIds || [], [],
       "ordinary Agent tabs never acquire external-drive handoff state");
   } finally {

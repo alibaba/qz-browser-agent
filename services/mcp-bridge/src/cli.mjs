@@ -171,8 +171,8 @@ async function dispatchCommand(parsed, dependencies) {
   dependencies.signal?.throwIfAborted();
   const resource = resourceRequest(parsed, config);
   const sessionId = command === "script" ? options.session
-    : command === "session" && ["show", "cancel"].includes(action) ? id
-      : ["send", "watch", "submit", "approve", "reject"].includes(command) || command === "tasks" && ["get", "stop"].includes(action) ? id : options.session || "";
+    : command === "session" && ["show", "cancel", "delete"].includes(action) ? id
+      : ["send", "watch", "submit", "approve", "reject"].includes(command) || command === "tasks" && ["get", "stop", "delete"].includes(action) ? id : options.session || "";
   const prepared = !["status", "browsers", "mcp"].includes(command)
     ? await prepareConnection({ options, timeoutSeconds, script: command === "script", sessionId }, dependencies) : null;
   const running = prepared?.running || (["mcp", "browsers"].includes(command) ? await (dependencies.ensureDaemon || ensureDaemon)() : await find());
@@ -304,8 +304,15 @@ async function dispatchCommand(parsed, dependencies) {
   if (resource) {
     name = resource.name; parameters = { ...common, ...resource.args };
   } else {
-    name = { list: "qingzhou_list_sessions", create: "qingzhou_create_session", get: "qingzhou_get_session_snapshot", stop: "qingzhou_stop_session" }[action];
+    name = {
+      list: "qingzhou_list_sessions",
+      create: "qingzhou_create_session",
+      get: "qingzhou_get_session_snapshot",
+      stop: "qingzhou_stop_session",
+      delete: "qingzhou_delete_session",
+    }[action];
     parameters = { ...common, ...(id ? { sessionId: id } : {}),
+      ...(action === "delete" && options.keep ? { keepTabRefs: options.keep } : {}),
       ...(action === "create" ? { title: options.title || "", firstMessage: prompt, ...(options.parent ? { parentSessionId: options.parent } : {}) } : {}),
       ...(action === "list" && options.limit !== undefined ? { limit: Number(options.limit) } : {}) };
   }

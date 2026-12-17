@@ -327,6 +327,8 @@ for (const mode of ['development', 'production']) {
       'return await qz.call("wait_for_url", {tabRef:"map",urlPattern:/done/i});',
       'return await qz.call("find_elements", {tabRef:"map",pattern:/download/i});',
       'return /done/i;',
+      'return qz.tab("map");',
+      'return qz.tab("map").locator("css:#search");',
     ]) {
       const rejected = await runInnerWorker(compiled, source, { strictResult: true });
       assert.equal(rejected.result.code, 'SCRIPT_VALUE_NOT_SERIALIZABLE');
@@ -334,5 +336,154 @@ for (const mode of ['development', 'production']) {
       assert.equal(rejected.result.hint, undefined);
       assert.equal(rejected.events.some(event => event.type === 'tool_call'), false, 'only typed SDK pattern arguments serialize RegExp');
     }
+
+    const safeProbes = await runInnerWorker(compiled, `
+      const page = await qz.tab("map");
+      const box = await page.locator("css:#search");
+      trace(page, box);
+      return page.tabRef;
+    `, { strictResult: true });
+    assert.equal(safeProbes.result.ok, true);
+    assert.equal(safeProbes.result.result, 'map');
+
+    const compatRun = await runInnerWorker(compiled, `
+      const page = qz.tab("map");
+      const title = await page.title();
+      await page.waitForLoadState("networkidle", { timeout: 10 });
+      await page.waitForSelector("css:.item", { state: "visible", timeout: 5 });
+      await page.getByRole("button", { name: "Save" }).first().dblclick();
+      await page.fill("css:#query", "Hangzhou");
+      await page.selectOption("css:#region", { label: "Zhejiang" });
+      const visible = await page.getByText("Ready").isVisible();
+      return { title, visible, keys: Object.keys(page) };
+    `, { strictResult: true, onMessage(message, reply) {
+      if (message.type !== 'tool_call') return;
+      reply({ type: 'tool_response', callId: message.callId, response: { ok: true, result:
+        message.toolName === 'evaluate' ? 'West Lake'
+          : message.toolName === 'inspect_element' ? { visible: true } : {} } });
+    } });
+    assert.equal(compatRun.result.ok, true);
+    assert.equal(compatRun.result.result.title, 'West Lake');
+    assert.equal(compatRun.result.result.visible, true);
+    assert.equal(compatRun.result.result.keys.includes('getByRole'), false, 'hidden compatibility stays off own enumerable keys');
+
+    for (const [source, expectedHint] of [
+      ['const page = qz.tab("map"); return page.url;', /qz\.openTab\(\)\/qz\.listTabs\(\)|location\.href/],
+      ['const page = qz.tab("map"); await page.waitForTimeout(1000);', /millisecond sleeps/],
+      ['const page = qz.tab("map"); await page.waitForNavigation();', /expect: "navigation"/],
+      ['const page = qz.tab("map"); await page.waitForSelector(".item", { timeout: 5000 });', /seconds.*not milliseconds/],
+      ['return await qz.tab("map").locator("css:h1").textContent();', /locator\.read.*locator\.inspect/],
+    ]) {
+      const failed = await runInnerWorker(compiled, source, { strictResult: true });
+      assert.equal(failed.result.ok, false);
+      assert.equal(failed.result.code, 'INVALID_ARGUMENTS');
+      assert.match(failed.result.hint, expectedHint);
+    }
   });
 }
+
+test('hidden Playwright compatibility aliases dispatch canonical qz tools and guard millisecond timeouts', async () => {
+  let missing = false;
+  const { qz, calls } = fixture(async name => {
+    if (name === 'evaluate') return 'Fixture Title';
+    if (name === 'inspect_element') {
+      if (missing) throw Object.assign(new Error('Not found'), { code: 'ELEMENT_NOT_FOUND' });
+      return { visible: true, disabled: false, checked: true };
+    }
+    return {};
+  });
+  const page = qz.tab('map');
+  assert.equal(await page.title(), 'Fixture Title');
+  await page.waitForLoadState();
+  await page.waitForLoadState('domcontentloaded', { timeout: 8 });
+  await page.waitForLoadState({ timeout: 6 });
+  await page.waitForLoadState('networkidle', { timeout: 12 });
+  await page.waitForSelector('css:.row', { state: 'attached', timeout: 5 });
+  await page.getByRole('button', { name: 'Continue', exact: true }).first().dblclick();
+  await page.getByText('More', { exact: false }).waitFor({ state: 'visible', timeout: 4 });
+  await page.getByLabel('Email').selectOption({ value: 'work' });
+  await page.click('css:#ok');
+  await page.fill('css:#name', 'Alice');
+  await page.press('css:#name', 'Enter');
+  await page.check('css:#agree');
+  await page.uncheck('css:#agree');
+
+  const checkbox = page.locator('css:#agree');
+  assert.equal(await checkbox.isVisible(), true);
+  assert.equal(await checkbox.isHidden(), false);
+  assert.equal(await checkbox.isEnabled(), true);
+  assert.equal(await checkbox.isDisabled(), false);
+  assert.equal(await checkbox.isChecked(), true);
+  missing = true;
+  assert.equal(await checkbox.isVisible(), false);
+  assert.equal(await checkbox.isHidden(), true);
+  await assert.rejects(() => checkbox.isEnabled(), { code: 'ELEMENT_NOT_FOUND' });
+
+  assert.deepEqual(calls.slice(0, 14), [
+    { name: 'evaluate', args: { tabRef: 'map', code: '() => document.title' } },
+    { name: 'wait_for_load', args: { tabRef: 'map' } },
+    { name: 'wait_for_load', args: { tabRef: 'map', timeout: 8 } },
+    { name: 'wait_for_load', args: { tabRef: 'map', timeout: 6 } },
+    { name: 'wait_for_network_idle', args: { tabRef: 'map', timeout: 12 } },
+    { name: 'wait_for_element', args: { tabRef: 'map', locator: { target: 'css:.row' }, state: 'attached', timeout: 5 } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { role: 'button', name: 'Continue', exact: true, nth: 0 }, action: 'double_click' } },
+    { name: 'wait_for_element', args: { tabRef: 'map', locator: { text: 'More', exact: false }, state: 'visible', timeout: 4 } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { name: 'Email' }, action: 'select', value: 'work' } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { target: 'css:#ok' }, action: 'click' } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { target: 'css:#name' }, action: 'fill', value: 'Alice' } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { target: 'css:#name' }, action: 'press', key: 'Enter' } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { target: 'css:#agree' }, action: 'check' } },
+    { name: 'act_on_element', args: { tabRef: 'map', locator: { target: 'css:#agree' }, action: 'uncheck' } },
+  ]);
+
+  const beforeRejects = calls.length;
+  for (const invoke of [
+    () => page.waitForSelector('css:.row', { timeout: 5000 }),
+    () => page.waitForLoadState('load', { timeout: 3000 }),
+    () => page.waitForLoadState('unknown'),
+    () => checkbox.waitFor({ timeout: 1500 }),
+    () => checkbox.selectOption({}),
+    () => page.click('  '),
+  ]) {
+    assert.throws(invoke, { code: 'INVALID_ARGUMENTS' });
+  }
+  assert.equal(calls.length, beforeRejects, 'millisecond timeouts and invalid compat inputs fail before dispatch');
+});
+
+test('incompatible or lossy Playwright properties still fail on access with targeted qz hints', async () => {
+  const { qz, calls } = fixture();
+  const page = qz.tab('map');
+  const item = page.locator('css:.item');
+  for (const [read, member, hintPattern] of [
+    [() => qz.goto, 'goto', /qz\.openTab/],
+    [() => qz.pages, 'pages', /qz\.listTabs/],
+    [() => qz.unknownApi, 'unknownApi', /Supported qz members: tab, openTab, listTabs, listTools, call/],
+    [() => page.url, 'url', /qz\.listTabs\(\)|location\.href/],
+    [() => page.content, 'content', /page\.read/],
+    [() => page.reload, 'reload', /page\.goto/],
+    [() => page.waitForTimeout, 'waitForTimeout', /millisecond sleeps/],
+    [() => page.waitForNavigation, 'waitForNavigation', /expect: "navigation"/],
+    [() => page.waitForEvent, 'waitForEvent', /expect: "popup"/],
+    [() => page.waitForCustomReady, 'waitForCustomReady', /page\.waitForLoad\(\).*page\.waitForFunction/],
+    [() => page.$, '$', /page\.find/],
+    [() => page.getByTestId, 'getByTestId', /page\.locator\("css:\.\.\."\)/],
+    [() => page.nonexistent, 'nonexistent', /Supported qz\.tab members: tabRef, locator, goto/],
+    [() => item.all, 'all', /page\.find\(query\)/],
+    [() => item.textContent, 'textContent', /locator\.read/],
+    [() => item.innerText, 'innerText', /locator\.read/],
+    [() => item.inputValue, 'inputValue', /locator\.inspect/],
+    [() => item.getAttribute, 'getAttribute', /locator\.inspect/],
+    [() => item.nonexistent, 'nonexistent', /Supported locator members: nth, count, click/],
+  ]) {
+    assert.throws(read, error => {
+      assert.equal(error.code, 'INVALID_ARGUMENTS');
+      assert.ok(error.message.includes(`"${member}"`));
+      assert.doesNotMatch(error.hint, /getByRole|waitForSelector|waitForLoadState/, 'supported lists advertise only canonical qz methods');
+      assert.match(error.hint, hintPattern);
+      return true;
+    });
+  }
+  assert.equal(await Promise.resolve(page), page);
+  assert.equal(await Promise.resolve(item), item);
+  assert.equal(calls.length, 0);
+});

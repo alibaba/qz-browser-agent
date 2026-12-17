@@ -19,7 +19,8 @@ test("the packaged guide matches the installed Skill and keeps one script vocabu
   assert.equal(driveGuide({ env: { LANG: "zh_CN.UTF-8" } }), guide);
   assert.match(source, /qz \(轻舟\)/);
   assert.doesNotMatch(source.replaceAll('qz (轻舟)', 'qz'), /[\u3400-\u9fff]/);
-  assert.match(source, /qz skill.*installed CLI/);
+  assert.match(source, /npm install -g qz-browser-agent/);
+  assert.doesNotMatch(source, /\bqz skill\b/);
   assert.match(guide, /Do not configure a qz model/);
   assert.match(guide, /references\/create-task\.md/);
   for (const method of ["qz.tab", "qz.openTab", "qz.listTabs", "qz.listTools", "qz.call", "page.locator", "page.evaluate"]) {
@@ -30,7 +31,7 @@ test("the packaged guide matches the installed Skill and keeps one script vocabu
   assert.doesNotMatch(syntax, /\btools\s*\./);
   assert.doesNotMatch(guide, /qz (?:exec|tools)\b|--tab|qz-browser-agent@latest|page\.click|\b(?:inner|tabId|workingTab|isWorkingTab|use_tab|get_working_tab|selector)\b/);
   assert.doesNotMatch(guide, /\bqz stop\b|\bqz connect\b(?! uri)/);
-  for (const command of ["create", "list", "show", "cancel"]) assert.match(guide, new RegExp(`qz session ${command}`));
+  for (const command of ["create", "list", "show", "cancel", "delete"]) assert.match(guide, new RegExp(`qz session ${command}`));
   assert.match(guide, /active.*never selects/);
   assert.match(guide, /qz\.tab\(tabRef\)/);
   assert.match(guide, /uid:t<tab>\.<snap>\.<n>/);
@@ -55,7 +56,7 @@ test("the packaged guide matches the installed Skill and keeps one script vocabu
   assert.match(guide, /`trace` contains only errors and explicit `trace\(\)`\/`console` output, in order/);
   assert.match(guide, /load_skill.*qingzhou-documents/);
   assert.match(guide, /timed out|timeout/i);
-  assert.doesNotMatch(guide, /\bMCP\b|\bqingzhou_(?:guide|create_drive_session|execute_tool|list_tools|get_tool|bridge_status|stop_session)\b|keepTabs:true/i);
+  assert.doesNotMatch(guide, /\bMCP\b|\bqingzhou_(?:guide|create_drive_session|execute_tool|list_tools|get_tool|bridge_status|stop_session|delete_session)\b|keepTabs:true/i);
   const tokens = guide.length / CHARS_PER_TOKEN;
   assert.ok(guide.length > 1000 && tokens <= 5000, `${guide.length} chars is ${tokens} estimated tokens`);
 });

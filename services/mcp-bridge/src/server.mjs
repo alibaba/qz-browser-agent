@@ -42,11 +42,11 @@ async function readJson(request) {
 }
 
 export async function startBridge({ host = "127.0.0.1", port = 18765, instanceId = randomUUID(), scopeId = "", buildId = "", pidNamespace = "", onClose,
-  registryPath, registry, requestTimeoutSeconds = 180, connectWaitMs = 2000, mcpSessionIdleTimeoutMs = 30 * 60 * 1000 } = {}) {
+  registryPath, registry, requestTimeoutSeconds = 180, connectWaitMs = 2000, mcpSessionIdleTimeoutMs = 30 * 60 * 1000, logStats } = {}) {
   if (!["127.0.0.1", "localhost"].includes(host)) throw new Error("qz bridge must bind to loopback");
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid bridge port");
   if (!Number.isFinite(mcpSessionIdleTimeoutMs) || mcpSessionIdleTimeoutMs <= 0) throw new Error("Invalid MCP session idle timeout");
-  const state = new BridgeState({ requestTimeoutSeconds, connectWaitMs, instanceId, registry: registry || await BrowserRegistry.open(registryPath) });
+  const state = new BridgeState({ requestTimeoutSeconds, connectWaitMs, instanceId, registry: registry || await BrowserRegistry.open(registryPath), logStats });
   const sessions = new Map();
   const mcpResponses = new Set();
   let actualPort;
@@ -168,6 +168,10 @@ export async function startBridge({ host = "127.0.0.1", port = 18765, instanceId
       if (request.method === "POST" && ["/v1/qingzhou/pair", "/v1/qingzhou/rename", "/v1/qingzhou/disconnect"].includes(path)) {
         const body = await readJson(request);
         return sendJson(response, 200, await state[path.split("/").at(-1)](body), cors);
+      }
+      if (request.method === "POST" && path === "/v1/qingzhou/probe") {
+        const body = await readJson(request);
+        return sendJson(response, 200, state.reportProbe(body), cors);
       }
       if (request.method === "POST" && ["/v1/qingzhou/poll", "/v1/qingzhou/result"].includes(path)) {
         const body = await readJson(request);

@@ -258,7 +258,7 @@ CLI and MCP use the same task observer and browser operations. The task and reso
 | CLI | MCP tool |
 | --- | --- |
 | `browsers`, `browsers forget` | `qingzhou_bridge_status`, `qingzhou_forget_browser` |
-| `create`, `send`, `cancel` | `qingzhou_create_session`, `qingzhou_send_message`, `qingzhou_stop_session` |
+| `create`, `send`, `cancel`, `delete` | `qingzhou_create_session`, `qingzhou_send_message`, `qingzhou_stop_session`, `qingzhou_delete_session` |
 | `tasks`, `show`, `watch` | `qingzhou_list_sessions`, `qingzhou_get_session_snapshot`, `qingzhou_watch_task` |
 | `show`, `submit` / `approve` / `reject` | `qingzhou_get_session_snapshot`, `qingzhou_respond_to_user_input` |
 | `data list` / `delete` / `export` | `qingzhou_list_data_tables`, `qingzhou_delete_data_table`, `qingzhou_export_data_table` |
@@ -311,6 +311,7 @@ qz send TASK_ID "Focus on open-source options." --steer --stream
 qz tasks
 qz show TASK_ID
 qz cancel TASK_ID
+qz delete TASK_ID
 ```
 
 `create` starts a task and returns its ID. The title is optional. `--wait` follows the task through
@@ -321,7 +322,9 @@ after you respond. Task failure or stopping ends observation. Task observation h
 Add `--timeout SECONDS` to set a total deadline, including time spent waiting for input. Each
 individual connection request remains bounded (180 seconds by default). A timeout or Ctrl-C ends
 watching. Run the returned `qz watch TASK_ID --stream --client CLIENT_UUID` recovery command to
-resume observation of the same task in the same browser; `qz cancel TASK_ID` stops the task.
+resume observation of the same task in the same browser; `qz cancel TASK_ID` stops the task, and
+`qz delete TASK_ID` removes the task and its history while closing tabs it created (`--keep TAB_REF`
+retains selected pages for the user).
 
 `show` JSON includes `usage` for the whole task. `create --wait`, `send --wait`, `watch`, and the other waiting commands include the same object on `snapshot.usage`. The fields are `inputTokens`, `outputTokens`, `cachedTokens`, `costUsd`, `modelCalls`, `toolCalls`, `screenshots`, and `contextCompressions`. Token and cost totals sum the provider usage stored on each recorded model call, including context compression. `inputTokens` counts prompt tokens that were not read from cache, including tokens written into the cache. `cachedTokens` counts cache reads. `costUsd` is dollars reported by the provider (`cost_in_usd_ticks / 10^10`, or `cost_usd` when the provider reports dollars directly). A call that does not report a price adds zero. Sessions saved before this codec change did not keep cost fields, so `costUsd` is 0 for those historical calls. `toolCalls` counts tools that were invoked. `screenshots` counts completed successful calls whose name contains `screenshot`, and `act_on_screen` when it returns a screenshot. `contextCompressions` counts completed context compressions. `contextUsage` remains the latest context reading.
 
@@ -391,7 +394,8 @@ Use `-t` for `--title`. Run `qz help COMMAND` or `qz COMMAND --help` for command
 
 The default MCP catalog is the direct-drive set: `qingzhou_guide`, `qingzhou_create_drive_session`,
 `qingzhou_list_drive_sessions`, `qingzhou_get_drive_session`, `qingzhou_stop_session`,
-`qingzhou_execute_tool`, `qingzhou_list_tools`, `qingzhou_get_tool`, and `qingzhou_bridge_status`.
+`qingzhou_delete_session`, `qingzhou_execute_tool`, `qingzhou_list_tools`, `qingzhou_get_tool`,
+and `qingzhou_bridge_status`.
 `qingzhou_guide` returns the CLI workflow from `skills/qz-browser-agent/SKILL.md`.
 MCP clients use the protocol below and [MCP connection setup](#connect-an-mcp-client).
 Run `qz skill` for the guide shipped with the installed CLI.
@@ -415,10 +419,11 @@ session, in the same form as a script receipt's `context.qz_skills`, and is omit
 discovery is unavailable. `qz skills tools --session ID` shows each Skill's state. Use the installed `qz` command
 and read `qz skill` for its guide. `qz session list` lists direct-drive sessions, and
 `qz session show ID` reads `{sessionId,title,status}`. Finish with `qz session cancel ID` to end
-the session and clean up its created tabs, including while a script is running. User tabs are
-preserved. Add `--keep result --keep evidence` to return specific task pages to the user;
-references are validated before stopping, and the first cancellation fixes the retention decision.
-Further execution returns `DRIVE_SESSION_ENDED`.
+the session and clean up its created tabs, including while a script is running, or `qz session delete ID`
+to also remove the session record. User tabs are preserved. Add `--keep result --keep evidence`
+to return specific task pages to the user; references are validated before stopping or deleting, and
+on `cancel` the first cancellation fixes the retention decision. Further execution on a cancelled
+session returns `DRIVE_SESSION_ENDED`, and on a deleted session returns `DRIVE_SESSION_NOT_FOUND`.
 
 `qz script --session ID [FILE|-] [--args JSON]` runs JavaScript outside the page. It reads a local
 file or stdin; `--args` supplies the script's `args` value. Use the `qz` SDK: `qz.openTab(options)`
@@ -465,12 +470,12 @@ from keys inside a script's returned object. Batches
 correlate each result by call ID and are not transactions. The service extends script request
 waiting to at least the execution budget plus 60 seconds without rewriting execution budgets.
 Native MCP session operations include `qingzhou_list_drive_sessions`,
-`qingzhou_get_drive_session` and `qingzhou_stop_session`.
+`qingzhou_get_drive_session`, `qingzhou_stop_session`, and `qingzhou_delete_session`.
 
 A CLI process exiting does not close its session's tabs. While the extension runtime runs,
-about 30 minutes of inactivity triggers cleanup. Cancel the session for task cleanup;
-`qz cleanup` disconnects browsers from the local services. Full MCP can explicitly retain created tabs with
-`qingzhou_stop_session({sessionId,keepTabs:true,cascade:false})`. Check the session and page
+about 30 minutes of inactivity triggers cleanup. Cancel or delete the session for task cleanup;
+`qz cleanup` disconnects browsers from the local services. MCP callers can explicitly retain created tabs with
+`qingzhou_stop_session({sessionId,keepTabs:true,cascade:false})` or `qingzhou_delete_session({sessionId,keepTabs:true})`. Check the session and page
 after an interrupted request before repeating an action; reconnecting does not replay it.
 
 ## Data, images, and Skills

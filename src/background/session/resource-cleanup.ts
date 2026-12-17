@@ -3,6 +3,8 @@ import { clearSessionResourceArtifacts } from "../../shared/session/session-reso
 
 /** Global Data tables, gallery assets and downloaded files are independent user resources. */
 export async function removeOwnedSessionResources(sessionId: string) {
-  await deleteSessionDocuments(sessionId);
-  await clearSessionResourceArtifacts(sessionId);
+  await Promise.all([
+    deleteSessionDocuments(sessionId),
+    clearSessionResourceArtifacts(sessionId),
+  ]);
 }

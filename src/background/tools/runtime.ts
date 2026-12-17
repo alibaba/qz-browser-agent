@@ -1615,6 +1615,8 @@ const {
   withTemporaryDebugger,
   getDebuggerConnectionId,
   getDebuggerRun,
+  getDebuggerProbeSnapshot,
+  onDebuggerBlockedChanged,
   setDebuggerRetention,
   releaseDebugger,
   confirmRunReattach,
@@ -1686,7 +1688,7 @@ export async function releaseRunCdp(sessionId: string, runId: string) {
   return await releaseRunDebuggerConnections(sessionId, runId);
 }
 
-export { releaseSessionCdp, releaseTabCdp };
+export { getDebuggerProbeSnapshot, onDebuggerBlockedChanged, releaseSessionCdp, releaseTabCdp };
 
 export async function withRunCdp<T>(tabId: number, context: ToolContext, fn: (target: chrome.debugger.Debuggee, send: CdpCommand) => T | Promise<T>) {
   return await withDebugger(tabId, fn, context);

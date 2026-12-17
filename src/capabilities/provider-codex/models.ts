@@ -7,7 +7,7 @@ import type { ProviderDefinition, ProviderModelDiscovery, ProviderModelOptionEnt
 export async function listModels({ definition, signal, read, normalize }: ProviderModelDiscovery) {
   try {
     const auth = await resolveCodexAuth(signal);
-    const { response, text } = await read(resolveCodexModelsEndpoint(definition.modelsEndpoint || definition.baseUrl), buildCodexModelListHeaders(auth));
+    const { response, text } = await read(resolveCodexModelsEndpoint(definition.modelsEndpoint || definition.endpoint || definition.baseUrl), buildCodexModelListHeaders(auth));
     if (!response.ok) throw new Error(formatCodexHttpError(response.status, text));
     const models = normalize(JSON.parse(text));
     if (Array.isArray(models) && models.length) return models;
