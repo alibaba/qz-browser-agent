@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import {
   buildCompactionPlan,
+  COMPACT_SUMMARY_ALLOWANCE_TOKENS,
   contextTokensFromUsage,
   createCompactMessage,
   estimateContextTokens,
@@ -59,7 +60,9 @@ assertUserImageTranscriptDoesNotExposeOmittedPlaceholder();
 assertToolSchemasCountTowardBudget();
 await assertAgentUsesVerifiedUsageAnchor();
 await assertAgentReservesRequestedOutputBudget();
+await assertAgentCompactionAccountsForRequestOverhead();
 assertCompactionPrefersCompleteRoundsBeforeToolBoundaries();
+assertCompactionAccountsForRequestOverhead();
 assertContextCapsulePrefixDoesNotCauseNoopCompact();
 assertClosedToolChainCanCompactWithoutRetainedTail();
 assertCompactionPlansHaveUsefulPostconditions();
@@ -881,6 +884,82 @@ function assertCompactionPrefersCompleteRoundsBeforeToolBoundaries() {
   assert.equal(findFallbackCompactionCutIndex(noUsefulBoundary, 1), -1, "simple single-turn chats should not compact into a loop");
 }
 
+function assertCompactionAccountsForRequestOverhead() {
+  const messages = [
+    system(),
+    user("first task"),
+    assistant("first answer"),
+    user("continue"),
+    assistantTool("read_page"),
+    tool("page one"),
+    assistantTool("read_page"),
+    tool("page two"),
+    assistant("done"),
+  ];
+  const messageTokens = [0, 1000, 1000, 1000, 1000, 90000, 1000, 90000, 1000];
+  const base = {
+    messages,
+    messageTokens,
+    inputTokens: 250000,
+    contextWindow: 216000,
+    reserveTokens: 16000,
+    maxKeepTokens: 40000,
+  };
+
+  const withoutOverhead = buildCompactionPlan(base);
+  assert.equal(withoutOverhead.cutIndex, 3, "message tokens alone put the round boundary under the threshold");
+
+  const withOverhead = buildCompactionPlan({ ...base, overheadTokens: 55000 });
+  assert.equal(withOverhead.shouldCompact, true);
+  assert.notEqual(withOverhead.cutIndex, 3, "system prompt and tool schema tokens must count against the window");
+  assert.equal(withOverhead.overheadTokens, 55000);
+  assert.ok(
+    withOverhead.retainedTokens + COMPACT_SUMMARY_ALLOWANCE_TOKENS + withOverhead.overheadTokens < withOverhead.threshold,
+    "the selected cut must fit the window after including request overhead and the summary allowance",
+  );
+
+  const tight = buildCompactionPlan({
+    messages: [system(), user("r1"), assistant("a1"), user("r2"), assistant("a2")],
+    messageTokens: [0, 1000, 1000, 60000, 60000],
+    inputTokens: 250000,
+    contextWindow: 216000,
+    reserveTokens: 16000,
+    maxKeepTokens: 40000,
+    overheadTokens: 78000,
+  });
+  assert.equal(tight.shouldCompact, false, "the checkpoint summary allowance also counts toward the window");
+  assert.equal(tight.reason, "no_compactable_segment");
+}
+
+async function assertAgentCompactionAccountsForRequestOverhead() {
+  const contextWindow = 131072;
+  const tools = [largeToolSchema("read_page", 20000)];
+  const page = "x".repeat(20000);
+  const agent = await createBudgetTestAgent("compaction-overhead", { contextWindow });
+  agent.messages = [
+    system(),
+    user("first task"),
+    assistant("first answer"),
+    user("continue"),
+    assistantTool("read_page"), tool(page),
+    assistantTool("read_page"), tool(page),
+    assistantTool("read_page"), tool(page),
+    assistantTool("read_page"), tool(page),
+    assistantTool("read_page"), tool(page),
+    assistantTool("read_page"), tool(page),
+    assistantTool("read_page"), tool(page),
+    assistant("done"),
+  ];
+  agent._llm.chat = async () => ({ message: assistant("compaction summary"), usage: { total_tokens: 100 } });
+
+  const prepared = await agent._prepareSendWindowOrBlock(new AbortController().signal, { toolSchemas: tools, phase: "test" });
+  assert.equal(prepared.ok, true, "compaction must leave the send window within budget once request overhead is counted");
+  assert.equal(prepared.status, "compacted_within_budget");
+  assert.equal(prepared.compaction.plan.overheadTokens, estimateToolSchemaTokens(tools) + estimateTokens([system()]));
+  assert.notEqual(prepared.compaction.plan.cutIndex, 3, "the planner must not keep a suffix that only fits without request overhead");
+  assert.ok(prepared.contextEstimate.tokens < prepared.contextEstimate.threshold);
+}
+
 function assertContextCapsulePrefixDoesNotCauseNoopCompact() {
   const capsule = {
     role: "user",
@@ -1025,7 +1104,8 @@ function assertCompactionPlansHaveUsefulPostconditions() {
     assert.equal(plan.shouldCompact, true, `${item.name} should compact`);
     assert.ok(plan.sourceMessages.some(isUsefulCompactionSource), `${item.name} should not compact hidden context only`);
     assert.ok(
-      plan.retainedTokens <= plan.keepBudget || plan.retainedTokens + 1200 < plan.threshold,
+      plan.retainedTokens <= plan.keepBudget
+        || plan.retainedTokens + COMPACT_SUMMARY_ALLOWANCE_TOKENS + (plan.overheadTokens || 0) < plan.threshold,
       `${item.name} should have a useful after-compact estimate`,
     );
     assert.ok(plan.cutIndex > plan.minIndex, `${item.name} should cut a non-empty source segment`);
