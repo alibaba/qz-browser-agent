@@ -11,6 +11,7 @@ import type { BridgeConfig } from "./connection-store.js";
 interface BridgeDependencies {
   dispatch?: (request: { id: string; method: string; params: Record<string, unknown>; raw: Record<string, unknown>; signal: AbortSignal }) => unknown | Promise<unknown>;
   describe?: () => unknown | Promise<unknown>;
+  probe?: () => unknown | Promise<unknown>;
   assertConsent?: () => void;
   onStatus?: (status: CliConnectionStatus) => void;
   trace?: (message: string) => void;
@@ -72,6 +73,9 @@ class QingzhouMcpBridgeRuntime {
   private connectionId: string = crypto.randomUUID();
   private paired = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private probeTimer: ReturnType<typeof setTimeout> | undefined;
+  private activeProbeTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastBlockedCount = 0;
   private controller = new AbortController();
   private flight: Promise<void> | undefined;
   private nameChanges: Promise<void> = Promise.resolve();
@@ -163,6 +167,48 @@ class QingzhouMcpBridgeRuntime {
     this.paired = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = undefined;
+    if (this.activeProbeTimer) clearTimeout(this.activeProbeTimer);
+    this.activeProbeTimer = undefined;
+    this.lastBlockedCount = 0;
+  }
+  reportProbe() {
+    if (!this.started || !this.paired || !this.deps.probe || !this.config?.enabled || !this.config.instanceId) return;
+    if (this.probeTimer) return;
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = undefined;
+      void this.pushProbe();
+    }, 60);
+  }
+  private syncActiveProbe() {
+    if (!this.started || !this.paired || !this.deps.probe || !this.config?.enabled || !this.config.instanceId || !this.requests.size) {
+      if (this.activeProbeTimer) clearTimeout(this.activeProbeTimer);
+      this.activeProbeTimer = undefined;
+      return;
+    }
+    if (this.activeProbeTimer) return;
+    this.activeProbeTimer = setTimeout(() => {
+      this.activeProbeTimer = undefined;
+      void this.pushProbe().finally(() => this.syncActiveProbe());
+    }, 1500);
+  }
+  private async pushProbe() {
+    const generation = this.generation;
+    const config = this.config;
+    if (!this.current(generation) || !this.paired || !this.deps.probe || !config?.enabled || !config.instanceId || !config.pairingToken) return;
+    try {
+      const probe = await this.deps.probe();
+      if (!this.current(generation) || !this.paired) return;
+      this.lastBlockedCount = Number(record(probe).blockedTabCount) || 0;
+      await this.json(config.endpoint, "/v1/qingzhou/probe", {
+        client: {
+          id: config.clientId, pairingVersion: 1, pairingToken: config.pairingToken,
+          instanceId: config.instanceId, connectionId: this.connectionId,
+        },
+        probe,
+      }, this.controller.signal, 3000);
+    } catch { /* Best-effort immediate push; regular /poll also carries probe. */ }
   }
   private current(generation: number) { return this.started && generation === this.generation && !this.controller.signal.aborted; }
   private check(generation: number) {
@@ -382,6 +428,9 @@ class QingzhouMcpBridgeRuntime {
         pollTimeoutMs: config.connectedAt ? config.pollTimeoutMs : 1000, pollIntervalMs: config.pollIntervalMs, maxBatch: config.maxBatch,
       };
       if (this.deps.describe && config.includeCapabilities) client.capabilities = await this.deps.describe();
+      if (this.deps.probe) {
+        try { client.probe = await this.deps.probe(); } catch { /* Probe collection must not block polling. */ }
+      }
       this.check(generation);
       const nameRevision = this.nameRevision;
       const response = await this.json(config.endpoint, "/v1/qingzhou/poll", { client }, signal, Number(client.pollTimeoutMs) + 5000);
@@ -446,6 +495,7 @@ class QingzhouMcpBridgeRuntime {
     const entry = { controller: requestAbort, connectionId, sessionId,
       settled: new Promise<void>(resolve => { settle = resolve; }) };
     this.requests.set(key, entry);
+    this.syncActiveProbe();
     void (async () => {
       let payload: Record<string, unknown>;
       const started = Date.now();
@@ -488,6 +538,10 @@ class QingzhouMcpBridgeRuntime {
     })().catch(() => {}).finally(() => {
       signal.removeEventListener("abort", onConnectionAbort);
       if (this.requests.get(key) === entry) this.requests.delete(key);
+      this.syncActiveProbe();
+      if (this.lastBlockedCount > 0 || method === "delete_session" || method === "stop_session") {
+        this.reportProbe();
+      }
     });
   }
   private async json(endpoint: string, path: string, body: unknown, signal: AbortSignal, timeoutMs: number): Promise<Record<string, unknown>> {

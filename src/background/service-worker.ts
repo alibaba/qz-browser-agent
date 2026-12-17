@@ -48,6 +48,7 @@ import { createMcpConnectPage, assertMcpSettingsSender } from "./mcp/connect-pag
 import type { CliConnectionInput } from "../shared/mcp-connection.js";
 import { createMcpResourceRuntime } from "./mcp/resource-runtime.js";
 import { createMcpManagementRuntime } from "./mcp/management-runtime.js";
+import { createBrowserProbeCollector } from "./mcp/browser-probe.js";
 import { downloadMcpFile } from "./mcp/file-download.js";
 import {
   listSkills,
@@ -58,7 +59,9 @@ import {
 } from "./skills/runtime.js";
 import {
   createToolRuntime,
+  getDebuggerProbeSnapshot,
   getToolIdentity,
+  onDebuggerBlockedChanged,
   releaseRunCdp,
   releaseSessionCdp,
   releaseTabCdp,
@@ -1085,10 +1088,20 @@ const runtimeMessageTransport = createRuntimeMessageTransport(backgroundApi);
 runtimeMessageTransport.register(chrome.runtime);
 
 subscribeSkillToolRegistry(broadcast);
+const collectBrowserProbe = createBrowserProbeCollector({
+  queryTabs: () => chrome.tabs.query({}),
+  listMetadata: sessionRepository.listMetadata,
+  runtimeEntries: sessionSupervisor.runtimeEntries,
+  isDriveBusy: mcpRuntime.drive.isBusy,
+  findTabOwner: tabId => sessionTabs.findOwner(tabId) || sessionTabs.findPendingOwner(tabId),
+  getDebuggerSnapshot: getDebuggerProbeSnapshot,
+});
+onDebuggerBlockedChanged(() => mcpBridge?.reportProbe());
 function getMcpBridge() {
   return mcpBridge ??= startQingzhouMcpBridge({
     dispatch: mcpTransport.dispatch,
     describe: mcpRuntime.describe,
+    probe: collectBrowserProbe,
     assertConsent: dataConsent.assertAccepted,
     onStatus: status => broadcast({ type: "mcp_connection_status_changed", status }),
     trace: llmTrace,

@@ -291,6 +291,11 @@ export function createSessionTabs({
     return null;
   }
 
+  function findPendingOwner(tabId: unknown) {
+    const pending = pendingTabs.get(Number(tabId));
+    return pending ? { sessionId: pending.sessionId, url: pending.tab.url } : null;
+  }
+
   function owns(sessionId: unknown, tabId: unknown) {
     const id = normalizeSessionId(sessionId);
     const target = Number(tabId);
@@ -1373,6 +1378,7 @@ export function createSessionTabs({
     syncGroup,
     cleanupLegacyGroups,
     findOwner,
+    findPendingOwner,
     owns,
   });
 }

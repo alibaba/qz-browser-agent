@@ -22,6 +22,15 @@ interface CdpState {
   idleFailures: number;
   users: Set<string>; pins: Map<symbol, string>;
 }
+export interface BlockedDebuggerTab {
+  tabId: number;
+  sessionId: string;
+  reason: "javascript_dialog" | "main_thread_blocked";
+  dialogType?: string;
+  message?: string;
+  url?: string;
+  blockedAt: number;
+}
 /** In-process adapter authority; never serialized into CDP parameters or tool results. */
 export interface DebuggerCommandScope {
   signal?: AbortSignal;
@@ -29,6 +38,7 @@ export interface DebuggerCommandScope {
 }
 interface DebuggerApi {
   onDetach?: { addListener(listener: (source: chrome.debugger.Debuggee, reason: string) => void): void };
+  onEvent?: { addListener(listener: (source: chrome.debugger.Debuggee, method: string, params?: object) => void): void };
   attach(target: chrome.debugger.Debuggee, version: string): Promise<void>;
   detach(target: chrome.debugger.Debuggee): Promise<void>;
   sendCommand(target: chrome.debugger.DebuggerSession, method: string, params?: object): Promise<unknown>;
@@ -46,6 +56,7 @@ interface CdpHost {
   confirmUserReattach?: ((access: RunAccess & { tabId: number; signal?: AbortSignal | null }) => Promise<boolean>) | null;
   debuggerApi?: DebuggerApi;
   idleMs?: number;
+  freezeTimeoutMs?: number;
 }
 type CdpOperation<T> = (target: chrome.debugger.Debuggee, send: CdpCommand) => T | Promise<T>;
 /** Physical connections may outlive a run; permission to send commands never does. */
@@ -58,13 +69,91 @@ export function createCdpRuntime({
   confirmUserReattach = null,
   debuggerApi = globalThis.chrome?.debugger,
   idleMs = 2000,
+  freezeTimeoutMs = 600,
 }: CdpHost) {
   const tabs = new Map<number, CdpState>();
   const reattachPrompts = new Map<string, Promise<boolean>>();
   const executions = new Map<string, number>();
   const detachListeners = new Set<(tabId: number, connectionId: number) => void>();
+  const blockedTabs = new Map<number, BlockedDebuggerTab>();
+  const blockedListeners = new Set<() => void>();
   let temporaryScopeSeq = 0;
   let connectionSeq = 0;
+
+  function notifyBlockedChanged() {
+    for (const listener of blockedListeners) {
+      try { listener(); } catch { /* Probe listeners must never disrupt CDP lifecycle. */ }
+    }
+  }
+
+  function setBlockedTab(entry: BlockedDebuggerTab) {
+    blockedTabs.set(entry.tabId, entry);
+    notifyBlockedChanged();
+  }
+
+  function clearBlockedTab(tabId: number, onlyReason?: BlockedDebuggerTab["reason"]) {
+    const current = blockedTabs.get(tabId);
+    if (!current || (onlyReason && current.reason !== onlyReason)) return;
+    blockedTabs.delete(tabId);
+    notifyBlockedChanged();
+  }
+
+  function clearSessionBlockedTabs(sessionId: string) {
+    if (!sessionId) return;
+    let removed = false;
+    for (const [tabId, entry] of blockedTabs) {
+      if (entry.sessionId === sessionId || tabs.get(tabId)?.sessionId === sessionId) {
+        blockedTabs.delete(tabId);
+        removed = true;
+      }
+    }
+    if (removed) notifyBlockedChanged();
+  }
+
+  function onDebuggerBlockedChanged(listener: () => void) {
+    blockedListeners.add(listener);
+    return () => { blockedListeners.delete(listener); };
+  }
+
+  function getDebuggerProbeSnapshot() {
+    let attachedTabs = 0;
+    for (const state of tabs.values()) if (state.attached && !state.releasing) attachedTabs++;
+    return {
+      attachedTabs,
+      blockedTabs: [...blockedTabs.values()].map(entry => ({ ...entry })),
+    };
+  }
+
+  function armDialogProbe(state: CdpState) {
+    if (!debuggerApi?.onEvent || typeof debuggerApi.sendCommand !== "function") return;
+    const connId = state.connectionId;
+    const tabId = state.tabId;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled || tabs.get(tabId) !== state || !state.attached || state.releasing || state.connectionId !== connId) return;
+      if (!blockedTabs.has(tabId)) {
+        setBlockedTab({
+          tabId,
+          sessionId: state.sessionId,
+          reason: "main_thread_blocked",
+          blockedAt: Date.now(),
+        });
+      }
+    }, Math.max(50, freezeTimeoutMs));
+    (timer as unknown as { unref?: () => void }).unref?.();
+    debuggerApi.sendCommand(state.target, "Page.enable", {})
+      .then(() => {
+        settled = true;
+        clearTimeout(timer);
+        if (tabs.get(tabId) === state && state.connectionId === connId) {
+          clearBlockedTab(tabId, "main_thread_blocked");
+        }
+      })
+      .catch(() => {
+        settled = true;
+        clearTimeout(timer);
+      });
+  }
 
   function clearIdle(state: CdpState) {
     if (state.idleTimer !== null) clearTimeout(state.idleTimer);
@@ -167,9 +256,30 @@ export function createCdpRuntime({
     return Object.assign(failure, { hint: "Use list_tabs to choose an available tabRef, then retry." });
   }
 
+  debuggerApi?.onEvent?.addListener((source, method, params) => {
+    const tabId = Number(source?.tabId);
+    if (!Number.isFinite(tabId) || tabId <= 0) return;
+    if (method === "Page.javascriptDialogOpening") {
+      const info = record(params);
+      const state = tabs.get(tabId);
+      setBlockedTab({
+        tabId,
+        sessionId: state?.sessionId || "",
+        reason: "javascript_dialog",
+        dialogType: String(info.type || "alert"),
+        message: String(info.message || "").slice(0, 200),
+        url: String(info.url || "").slice(0, 500),
+        blockedAt: Date.now(),
+      });
+    } else if (method === "Page.javascriptDialogClosed") {
+      clearBlockedTab(tabId);
+    }
+  });
+
   debuggerApi?.onDetach?.addListener((source, reason) => {
     const tabId = Number(source?.tabId);
     if (!Number.isFinite(tabId) || tabId <= 0) return;
+    if (reason === "target_closed" || reason === "canceled_by_user") clearBlockedTab(tabId);
     const state = tabs.get(tabId);
     if (!state) return;
     noteDetached(state);
@@ -268,6 +378,7 @@ export function createCdpRuntime({
         state.ownerKey = owner.key;
         state.ownerKind = owner.kind;
         state.runId = owner.runId;
+        if (state.attached && !state.releasing) armDialogProbe(state);
       } else {
         throw new ToolExecutionError(
           "CDP_TAB_LEASE_CONFLICT",
@@ -312,6 +423,7 @@ export function createCdpRuntime({
           state.attached = true;
           state.userDetached = false;
           state.connectionId = ++connectionSeq;
+          armDialogProbe(state);
         } catch (err) {
           if (tabs.get(id) === state) tabs.delete(id);
           assertStateActive(state, context);
@@ -497,6 +609,7 @@ export function createCdpRuntime({
       }
     }
     await Promise.all(cleanup);
+    clearSessionBlockedTabs(sid);
     return {
       released: released.length,
       tabIds: released.map(state => state.tabId),
@@ -505,11 +618,13 @@ export function createCdpRuntime({
 
   async function releaseSession(sessionId: string) {
     if (!sessionId) return;
+    clearSessionBlockedTabs(sessionId);
     await Promise.all([...tabs.values()].filter(state => state.sessionId === sessionId).map(state => detachState(state)));
   }
 
   /** A closed tab revokes its lease even if Chrome already emitted a user detach. */
   async function releaseTab(tabId: number) {
+    clearBlockedTab(Number(tabId));
     const state = tabs.get(tabId);
     if (state) await detachState(state);
   }
@@ -690,6 +805,7 @@ export function createCdpRuntime({
           signal: context.signal, check: () => { assertStateActive(state, context); check(); },
         })
         : debuggerApi.sendCommand(target, method, params));
+      clearBlockedTab(state.tabId, "main_thread_blocked");
       assertStateActive(state, context);
       check();
       return result;
@@ -723,6 +839,8 @@ export function createCdpRuntime({
     beginDebuggerExecution,
     retainDebugger,
     onDebuggerDetached,
+    onDebuggerBlockedChanged,
+    getDebuggerProbeSnapshot,
     ensureDebugger,
     confirmRunReattach,
     sendCdp,
