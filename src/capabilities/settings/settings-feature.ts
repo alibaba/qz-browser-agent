@@ -375,6 +375,8 @@ export function createSettingsFeature(options: SettingsFeatureOptions) {
       providerPicker.close();
       closeModelSuggestions();
       closeModelParameterSuggestions();
+    } else {
+      syncCustomEndpointCompletionLayout();
     }
     syncShortcutBindingsRefresh();
     updateSettingsSaveState();
@@ -1399,6 +1401,7 @@ export function createSettingsFeature(options: SettingsFeatureOptions) {
   window.addEventListener("resize", () => {
     if (modelSuggestionsOpen) positionModelSuggestions();
     closeModelParameterSuggestions();
+    syncCustomEndpointCompletionLayout();
   }, { signal: options.signal });
   document.addEventListener("mousedown", (event) => {
     if ($("#cfg-model-combobox")?.contains(eventElement(event))) return;
@@ -2393,6 +2396,19 @@ export function createSettingsFeature(options: SettingsFeatureOptions) {
     applyCustomEndpointCompletion();
   }
 
+  function syncCustomEndpointCompletionLayout() {
+    const input = $<HTMLInputElement>("#cfg-custom-endpoint");
+    const editor = input?.closest<HTMLElement>(".custom-endpoint-editor");
+    const completion = $("#cfg-custom-endpoint-completion");
+    if (!input || !editor || !completion || completion.classList.contains("hidden")) return;
+    const width = Math.ceil(completion.getBoundingClientRect().width);
+    if (width > 0) {
+      editor.style.setProperty("--custom-endpoint-completion-width", `${width}px`);
+    } else {
+      editor.style.removeProperty("--custom-endpoint-completion-width");
+    }
+  }
+
   function syncCustomEndpointCompletion() {
     syncProviderEndpoint();
     const input = $<HTMLInputElement>("#cfg-custom-endpoint");
@@ -2405,11 +2421,17 @@ export function createSettingsFeature(options: SettingsFeatureOptions) {
     completion.classList.toggle("hidden", !addition);
     if (!addition) {
       editor.removeAttribute("data-completion");
+      editor.style.removeProperty("--custom-endpoint-completion-width");
       return;
     }
     editor.dataset.completion = addition;
+    syncCustomEndpointCompletionLayout();
     requestAnimationFrame(() => {
-      if (!completion.classList.contains("hidden")) input.scrollLeft = input.scrollWidth;
+      if (completion.classList.contains("hidden")) return;
+      syncCustomEndpointCompletionLayout();
+      const caretAtEnd = document.activeElement !== input
+        || (input.selectionStart === input.value.length && input.selectionEnd === input.value.length);
+      if (caretAtEnd) input.scrollLeft = input.scrollWidth;
     });
   }
 

@@ -65,3 +65,23 @@ test('model discovery derives only known same-origin sibling routes', () => {
     ['not a url', 'openai', ''],
   ]) assert.equal(customProviderModelsEndpoint(endpoint, protocol), expected);
 });
+
+test("schemeless host detection accepts real hosts and rejects credentials or API tokens", () => {
+  for (const [value, protocol, expected] of [
+    ["127.0.0.1:11434/v1", "openai", "http://127.0.0.1:11434/v1/chat/completions"],
+    ["[::1]:8080/v1", "anthropic", "http://[::1]:8080/v1/messages"],
+    ["api.xn--fiqs8s/v1", "openai", "https://api.xn--fiqs8s/v1/chat/completions"],
+  ]) {
+    assert.equal(completeCustomProviderEndpoint(value, protocol), expected);
+  }
+  for (const nonHost of [
+    "sk-proj-abc123def456",
+    "sk_live_abc123def456",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    "user:secret@router.example/v1",
+    "singlelabel/v1",
+  ]) {
+    assert.equal(suggestCustomProviderEndpoint(nonHost, "openai"), null, nonHost);
+    assert.equal(completeCustomProviderEndpoint(nonHost, "openai"), nonHost, nonHost);
+  }
+});
