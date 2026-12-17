@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createLlmGateway } from '../../src/background/llm/index.js';
+import { getProviderDef, getProviderEndpoint } from '../../src/background/llm/provider-catalog.js';
 
 const modes = ['chat', 'chatStream'];
 const config = provider => Object.freeze({
@@ -59,7 +61,7 @@ for (const mode of modes) {
     }
     assert.equal(requests.length, purposes.length);
     for (const request of requests) {
-      assert.equal(request.url, 'https://opencode.ai/zen/go/v1/chat/completions');
+      assert.equal(request.url, 'https://opencode.ai/inference/go/openai/v1/chat/completions');
       assert.equal(request.headers.get('x-opencode-session'), 'session-root');
       assert.equal(request.headers.get('user-agent'), 'qz-agent/1.0.0');
       assert.equal(request.headers.get('x-session-affinity'), null);
@@ -68,7 +70,7 @@ for (const mode of modes) {
       assert.equal(request.body.temperature, 0.3);
     }
     const productConfig = Object.freeze({
-      ...requestConfig, endpoint: 'https://opencode.ai/zen/go/v1/chat/completions',
+      ...requestConfig, endpoint: 'https://opencode.ai/inference/go/openai/v1/chat/completions',
       providerHeaders: Object.freeze({ 'X-OpenCode-Session': 'stale-session', 'x-fixture': 'product-header' }),
     });
     const resolvedClient = createLlmGateway({ rateGovernor: null, resolveConfig: async () => productConfig });
@@ -170,7 +172,7 @@ for (const mode of modes) {
       });
     }
     assert.equal(requests[0].headers.get('x-opencode-session'), 'same-session');
-    assert.equal(requests[1].url, 'https://opencode.ai/zen/v1/chat/completions');
+    assert.equal(requests[1].url, 'https://opencode.ai/inference/openai/v1/chat/completions');
     for (const request of requests.slice(1)) {
       assert.equal(request.headers.get('x-opencode-session'), null);
       assert.equal(request.headers.get('user-agent'), null);
@@ -196,3 +198,26 @@ for (const mode of modes) {
     }
   });
 }
+
+test('MV3 User-Agent rule matches the resolved OpenCode Go endpoint and excludes OpenCode Zen', async () => {
+  const rules = JSON.parse(await readFile(new URL('../../src/rules/provider-headers.json', import.meta.url), 'utf8'));
+  const openCodeRule = rules.find(rule => rule.id === 5);
+  assert.ok(openCodeRule, 'expected provider-headers rule id 5 for OpenCode Go');
+  assert.deepEqual(openCodeRule.action?.requestHeaders, [
+    { header: 'User-Agent', operation: 'set', value: 'qz-agent/1.0.0' },
+  ]);
+  const filter = openCodeRule.condition?.urlFilter;
+  assert.equal(typeof filter, 'string');
+  assert.ok(filter.startsWith('|https://'), 'OpenCode Go rule must anchor the exact origin and path prefix');
+  const prefix = filter.slice(1);
+  const goEndpoint = getProviderEndpoint(getProviderDef('opencodego'));
+  const zenEndpoint = getProviderEndpoint(getProviderDef('opencodezen'));
+  assert.ok(goEndpoint.startsWith(prefix), `expected rule filter ${filter} to match OpenCode Go endpoint ${goEndpoint}`);
+  for (const excluded of [
+    zenEndpoint,
+    'https://opencode.ai/inference/go/openai/v10/chat/completions',
+    'https://opencode.ai.invalid/inference/go/openai/v1/chat/completions',
+  ]) {
+    assert.equal(excluded.startsWith(prefix), false, `expected rule filter ${filter} not to match ${excluded}`);
+  }
+});

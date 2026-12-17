@@ -875,7 +875,7 @@ test("OpenCode Go sends a simple object tool schema to its Go endpoint", async (
   );
 
   const sent = JSON.parse(fetchCalls[0].body).tools[0].function.parameters;
-  assert.equal(fetchCalls[0].url, "https://opencode.ai/zen/go/v1/chat/completions");
+  assert.equal(fetchCalls[0].url, "https://opencode.ai/inference/go/openai/v1/chat/completions");
   assert.deepEqual(sent, parameters);
 });
 

@@ -88,9 +88,9 @@ test("provider requests send qz client identity and preserve OpenCode conversati
       const catalog = await listProviderModels(config.provider, getProviderDef(config), config.apiKey);
 
       for (const endpoint of [
-        "https://opencode.ai/zen/v1/chat/completions",
-        "https://opencode.ai/zen/go/v10/chat/completions",
-        "https://opencode.ai.invalid/zen/go/v1/chat/completions",
+        "https://opencode.ai/inference/openai/v1/chat/completions",
+        "https://opencode.ai/inference/go/openai/v10/chat/completions",
+        "https://opencode.ai.invalid/inference/go/openai/v1/chat/completions",
       ]) {
         const other = createLlmGateway({ rateGovernor: null, rateLearning: null,
           resolveConfig: () => resolveRequestConfig({ config: { ...config, provider: "custom", customProtocol: "openai", customEndpoint: endpoint } }) });
@@ -128,7 +128,7 @@ test("provider requests send qz client identity and preserve OpenCode conversati
     expect(oneOff[0]).not.toBe(oneOff[1]);
     expect(byMessage("follow-up").body.stream).toBe(true);
     for (const request of requests) {
-      const go = request.host === "opencode.ai" && request.path.startsWith("/zen/go/v1/");
+      const go = request.host === "opencode.ai" && request.path.startsWith("/inference/go/openai/v1/");
       const scoped = scopedRequests.find(([url]) => url === `https://${request.host}${request.path}`)?.[1];
       if (go || scoped) expect(request.headers["user-agent"], `${request.host}${request.path}`).toBe("qz-agent/1.0.0");
       else expect(request.headers["user-agent"], `${request.host}${request.path}`).not.toBe("qz-agent/1.0.0");
