@@ -705,7 +705,7 @@ function parseSharedStrings(xml = "") {
 }
 
 function parseWorksheetXml(xml: string, name: string, sharedStrings: readonly string[]): DocumentSheet {
-  const matrix = [];
+  const matrix: string[][] = [];
   const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
   let rowMatch;
   while ((rowMatch = rowRe.exec(xml))) {
@@ -719,7 +719,8 @@ function parseWorksheetXml(xml: string, name: string, sharedStrings: readonly st
     }
     if (row.some(value => value != null && value !== "")) matrix.push(row.map(value => value ?? ""));
   }
-  const columns = uniqueColumnLabels(matrix[0]?.map((value, index) => String(value || `Column ${index + 1}`)) || []);
+  const width = matrix.reduce((max, row) => Math.max(max, row.length), 0);
+  const columns = uniqueColumnLabels(Array.from({ length: width }, (_, index) => String(matrix[0]?.[index] || `Column ${index + 1}`)));
   const rows = matrix.slice(1).map(row => normalizeRow(Object.fromEntries(columns.map((column, index) => [column, row[index] || ""])), columns));
   return { name, columns, rows };
 }
