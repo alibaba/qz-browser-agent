@@ -165,7 +165,7 @@ export function parseHtmlToModel(bytes: Uint8Array, { filename = "", chunkSize =
     .replace(/<[^>]+>/g, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return textToModel(text, { title, type: "html", chunkSize });
+  return textToModel(decodeXmlEntities(text), { title, type: "html", chunkSize });
 }
 
 export function parseTextToModel(bytes: Uint8Array, { filename = "", mimeType = "", chunkSize = 6000 }: DocumentOptions = {}): DocumentModel {
