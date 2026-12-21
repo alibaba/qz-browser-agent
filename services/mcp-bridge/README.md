@@ -1,5 +1,7 @@
 # qz
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-alibaba-qz-browser-agent-084bf164/badge.svg)](https://www.tensorblock.co/mcp/servers/github-alibaba-qz-browser-agent-084bf164)
+
 An open-source browser agent for humans and coding agents.
 
 qz is a local-first extension for Chrome and Edge. This CLI and its MCP endpoint let coding agents
